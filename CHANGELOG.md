@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3-dev.2 — Experimental exact-reference Global relock (unreleased)
+
+- Add manual oem lock for the exact completed AVR Global conversion only, with same-session ADB boot evidence, matching active slot, fresh identity, enforcing verity, rollback telemetry and super capacity checks.
+- Require explicit high-risk confirmation and independent manufacturer trust and both-slot compatibility checks. No automatic relock. MediaTek and other non-original-region relocks remain blocked. No hardware validation claimed.
+
+
 ## 1.2.3-dev — Experimental AVR regional conversion (unreleased)
 
 - Add exact-reference China-to-Global profile for A171WWH.15-43, 52 operations / 40 images, with seven pinned image hashes, source identity, rollback screening, full MD5 checks, sparse structure bounds, and post-GPT 20 GiB capacity check.

@@ -533,5 +533,41 @@ class AvrGlobalConversionTests(unittest.TestCase):
                 m.reject_nonoriginal_avr_relock(converted)
 
 
+class AvrGlobalRelockTests(unittest.TestCase):
+    def setUp(self):
+        self.props = dict(m.AVR_CN_ORIGINAL, **{"ro.carrier": "teleu", "cpu": "SM8845 1.0",
+            "ufs": "512GB vendor", "radio": "PRC", "securestate": "flashing_unlocked:SDP",
+            "is-userspace": "no", "verity-state": "enforcing (0)", "snapshot-update-status": "none",
+            "current-slot": "a", "ro.build.fingerprint": "motorola/avr_g/avr:17/A171WWH.15-43/inc:user/release-keys"})
+        self.receipt = {"profile": "avr_global", "boot_verified": True, "boot_slot": "a"}
+
+    def test_exact_global_relock(self):
+        self.assertEqual(m.avr_global_relock_target(self.props, {0: 5, 2: 5}, m.AVR_GLOBAL_SUPER,
+                                                  self.receipt, "oem lock"), ("oem", "lock"))
+
+    def test_receipt_and_command_required(self):
+        for receipt in (None, {}, {"profile": "avr_cn", "boot_verified": True, "boot_slot": "a"},
+                        dict(self.receipt, boot_verified=False), dict(self.receipt, boot_slot="")):
+            with self.assertRaises(ValueError):
+                m.avr_global_relock_target(self.props, {0: 5, 2: 5}, m.AVR_GLOBAL_SUPER, receipt, "oem lock")
+        with self.assertRaises(ValueError):
+            m.avr_global_relock_target(self.props, {0: 5, 2: 5}, m.AVR_GLOBAL_SUPER, self.receipt, "flashing lock")
+
+    def test_reject_incompatible_target(self):
+        for change in ({"cpu": "MT6989"}, {"sku": "XT2611-3"}, {"cid": "0x0032"}, {"ufs": "256GB"},
+                       {"radio": "APEMEA"}, {"ro.carrier": "retcn"}, {"verity-state": "disabled"},
+                       {"current-slot": "b"}, {"snapshot-update-status": "merging"}, {"securestate": "locked"},
+                       {"ro.build.fingerprint": "unknown"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                m.avr_global_relock_target(dict(self.props, **change), {0: 5, 2: 5}, m.AVR_GLOBAL_SUPER,
+                                           self.receipt, "oem lock")
+
+    def test_fresh_rollback_and_capacity_required(self):
+        for ril, size in (({}, m.AVR_GLOBAL_SUPER), ({0: 6, 2: 5}, m.AVR_GLOBAL_SUPER),
+                          ({0: 5, 2: 5}, m.AVR_CN_SUPER)):
+            with self.assertRaises(ValueError):
+                m.avr_global_relock_target(self.props, ril, size, self.receipt, "oem lock")
+
+
 if __name__ == '__main__':
     unittest.main()
