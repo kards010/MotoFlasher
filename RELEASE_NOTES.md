@@ -1,9 +1,40 @@
-# MotoFlasher by Kards v1.2.2 — Beta
+# MotoFlasher by Kards v1.2.3-dev.5 — Experimental Windows prerelease
 
-First proposed GitHub pre-release of the renamed Full XML revision. Includes classic six-section dashboard, background checksum verification, improved refresh and diagnostics, stock XML operation support, experimental downgrade planning, and privacy improvements.
+**Release status:** Prepared for maintainer review; **not published** until the licensing/redistribution gate in [LICENSING.md](LICENSING.md) and Windows smoke testing are cleared. This is a development prerelease, not a stable firmware utility.
 
-**Status:** 31 offline tests passed; Windows build and live flashing for this revision not yet confirmed. Firmware downgrade or cross-ROM compatibility is not guaranteed. Dry-Run is enabled by default. Automatic relock is blocked. Review the README warnings before use.
+**Source/build commit:** `9ccb143c5b0ab2639b6838316a95f3b646b46965`  
+**GitHub Actions:** https://github.com/kards010/MotoFlasher/actions/runs/46149854590  
+**Validated automated checks:** 61 offline tests passed, Windows x64 executable built, published artifact checksum verified by CI.  
+**Binary status:** Unsigned Windows EXE; built artifact is retained temporarily by GitHub Actions, not a permanent release asset.
 
-## Maintainer instructions (remove before posting release notes)
+## What's new since v1.2.2
 
-Publish only after licensing clearance, a successful Windows CI run, and Windows smoke testing. Use tag `v1.2.2`, title `MotoFlasher by Kards v1.2.2`, and mark as pre-release. Attach the tested EXE, SHA256SUMS.txt, and applicable dependency notices. Do not attach firmware or personal logs.
+- Experimental reference China-to-Global and original-China restoration for the studied Legion Y70 2026 XT2611-1 using exact pinned Android 17 firmware XML profiles.
+- Exact already-Global `A171WWH.15-43` full XML reflash profile, including a tightly scoped `avr` Fastboot product vs `avr_g` XML model exception.
+- **Manual bootloader lock:** developer build allows user-directed `oem lock` and `flashing lock` for recognized Qualcomm devices without regional, CID, build, rollback or flash-history authorization. MediaTek and unrecognized chipsets remain blocked; a single Fastboot target and typed confirmation remain mandatory. **This significantly increases brick risk.**
+- **Verify Locked Boot (ADB):** read-only report of Android boot completion, locked flag, Verified Boot color, firmware fingerprint, carrier and active slot. Reports are saved locally without serial numbers or IMEIs.
+- More explicit experimental confirmations, fixed Fastboot device targeting, reference-image hash checks, MD5 validation, rollback-warning handling and super-partition capacity checks during eligible flashing workflows.
+
+## Hardware evidence — single-device report
+
+On 2026-11-28, one tester reported successful full Global XML flashing using MotoFlasher v1.2.3-dev.4. The tester then **manually** issued `fastboot oem lock` in Windows CMD (the app did not lock the device). The device booted the Global Android 17 `A171WWH.15-43` build with `ro.boot.flash.locked=1`, `ro.boot.verifiedbootstate=green`, `ro.carrier=teleu`. All nine reported functionality checks passed: calls, SIM/mobile data, Wi-Fi/Bluetooth, both cameras, biometrics, GPS, Google services, charging/audio/microphone and general stability.
+
+**Not tested:** OTA installations, slot B locked boot, recovery from a failed locked boot, other units/CIDs, other ROM builds and cross-device compatibility. One successful sample does not establish manufacturer approval or broadly safe relocking.
+
+## Important risks
+
+- Firmware flashing can erase all data and permanently damage a device. Relocking a bootloader on incompatible or modified firmware can permanently prevent booting and ordinary recovery.
+- The studied XT2611-1 China hardware CID `0x000B` differs from the Global firmware manifest CID `0x0032`.
+- In dev.5, **Qualcomm manual lock deliberately does not check firmware compatibility**. The user bears responsibility for verifying image authenticity, trusted boot chain, rollback, backup and recovery support before using this feature. **Do not relock on incomplete, mixed or modified firmware.**
+- No bundled firmware, drivers or Android platform tools. OTA and MediaTek cross-region flashing/locking are not validated.
+
+## Proposed prerelease publication
+
+Release tag: `v1.2.3-dev.5`  
+Release title: `MotoFlasher by Kards v1.2.3-dev.5 (Experimental Prerelease)`  
+Prerelease: **Yes**; Latest stable: **No**  
+Target: exact tested commit `9ccb143c5b0ab2639b6838316a95f3b646b46965`.
+
+After clearing the licensing/attribution requirements and locally smoke-testing the EXE, attach `MotoFlasher_by_Kards.exe`, `SHA256SUMS.txt` and the relevant third-party redistribution notices. Use the verified build from https://github.com/kards010/MotoFlasher/actions/runs/46149854590/artifacts/15264998200 and compare EXE SHA-256 to the checksum file before upload. Do not include user logs, device identifiers, proprietary firmware or unlock keys.
+
+**Maintainer release gate:** confirm rights to original source/derivatives and each distributed binary component, required notices and dependency licensing, Windows runtime smoke test, and the final release assets' checksums. See [LICENSING.md](LICENSING.md) and [PUBLISHING.md](PUBLISHING.md).
