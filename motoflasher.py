@@ -271,9 +271,9 @@ def relock_identity(props, original, command):
     if props.get("is-userspace", "").strip().casefold() != "no":
         raise ValueError("Relock requires bootloader Fastboot, not Fastbootd or unknown mode.")
     hardware = " ".join(props.get(k, "") for k in ("cpu", "chipset", "processor", "platform", "soc", "ro.board.platform", "ro.hardware")).casefold()
-    if re.search(r"mediatek|dimensity|helio|\\bmt[0-9]{4}", hardware):
+    if re.search(r"mediatek|dimensity|helio|\bmt[0-9]{4}", hardware):
         raise ValueError("MediaTek relock is not enabled in this development build; never relock after cross-region flashing.")
-    if not re.search(r"qualcomm|snapdragon|\\b(?:sm|msm|sdm)[0-9]{4}", hardware):
+    if not re.search(r"qualcomm|snapdragon|\b(?:sm|msm|sdm)[0-9]{4}", hardware):
         raise ValueError("Qualcomm chipset could not be established from device data.")
     keys = ("product", "sku", "cid", "ro.carrier")
     unknown = {"", "n/a", "unknown", "none", "null", "-"}
