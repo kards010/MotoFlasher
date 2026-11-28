@@ -445,15 +445,12 @@ class RelockPreflightTests(unittest.TestCase):
             m.MotoFlasherApp.safe_relock_bootloader(app)
         app._quick_target.assert_not_called()
 
-    def test_live_flash_session_blocks_relock(self):
-        app = Mock()
-        app.dry_run_var.get.return_value = False
-        app._quick_target.return_value = ("fastboot", "TEST")
-        app.relock_session_blocks = {"TEST"}
-        app.restoration_receipts = {}
-        with patch.object(m.messagebox, "showwarning"):
-            m.MotoFlasherApp.safe_relock_bootloader(app)
-        app._run_subprocess.assert_not_called()
+    def test_manual_lock_action_not_restricted_by_prior_flash(self):
+        # The manual lock primitive has no session or flash-history input.
+        props = {"cpu": "SM8845 1.0", "is-userspace": "no",
+                 "securestate": "flashing_unlocked:SDP",
+                 "ro.carrier": "teleu", "cid": "0x000b"}
+        self.assertEqual(m.manual_lock_action(props, "oem lock"), ("oem", "lock"))
 
 
 class AvrRestorationTests(unittest.TestCase):
@@ -503,15 +500,13 @@ class AvrRestorationTests(unittest.TestCase):
         self.assertTrue(m.rollback_warning("WARNING: anti-rollback downgrade"))
         self.assertFalse(m.rollback_warning("Writing 'vbmeta_a' OKAY"))
 
-    def test_receipt_needs_boot(self):
-        app = Mock()
-        app.dry_run_var.get.return_value = False
-        app._quick_target.return_value = ("fastboot", "TEST")
-        app.relock_session_blocks = {"TEST"}
-        app.restoration_receipts = {"TEST": {"boot_verified": False}}
-        with patch.object(m.messagebox, "showwarning"):
-            m.MotoFlasherApp.safe_relock_bootloader(app)
-        app._run_subprocess.assert_not_called()
+    def test_manual_lock_not_dependent_on_restoration_receipt(self):
+        # Flash receipts are used for diagnostic ADB observations, not manual
+        # Qualcomm lock authorization in dev.5.
+        props = {"cpu": "SM8845 1.0", "is-userspace": "no",
+                 "securestate": "flashing_unlocked:SDP",
+                 "ro.carrier": "retcn", "cid": "0x000b"}
+        self.assertEqual(m.manual_lock_action(props, "oem lock"), ("oem", "lock"))
 
 
 class AvrGlobalConversionTests(unittest.TestCase):
