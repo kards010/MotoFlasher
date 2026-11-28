@@ -40,6 +40,12 @@ jobs:
           if (!(Test-Path $exe)) { throw 'Executable missing' }
           $hash = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  MotoFlasher_by_Kards.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+      - name: Verify checksum file
+        shell: pwsh
+        run: |
+          $expected = ((Get-Content dist/SHA256SUMS.txt -Raw).Trim() -split "\s+")[0]
+          $actual = (Get-FileHash dist/MotoFlasher_by_Kards.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -cne $actual) { throw "SHA-256 mismatch" }
       - name: Upload build artifact (not a public release)
         uses: actions/upload-artifact@v4
         with:

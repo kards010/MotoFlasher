@@ -18,7 +18,7 @@ class SafetyTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.folder = Path(self.temp.name)
+        self.folder = Path(self.temp.name).resolve()
         self.image = self.folder / 'boot.img'
         self.image.write_bytes(b'test image')
         self.md5 = hashlib.md5(self.image.read_bytes()).hexdigest()

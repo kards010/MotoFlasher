@@ -25,6 +25,18 @@ Once a maintainer-reviewed release is published, obtain the EXE and its SHA-256 
 
 Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) and the [Motorola USB drivers](https://en-us.support.motorola.com/app/usb-drivers) separately. Extract the tools to a trusted directory and select the Fastboot executable in the app if it is not on PATH.
 
+### Verify the executable (SHA-256)
+
+Download `MotoFlasher_by_Kards.exe` and `SHA256SUMS.txt` from the same official release. In PowerShell, open the download folder and run:
+
+```powershell
+$expected = ((Get-Content .\SHA256SUMS.txt -Raw).Trim() -split '\s+')[0]
+$actual = (Get-FileHash .\MotoFlasher_by_Kards.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($expected -ceq $actual) { 'SHA-256 MATCH' } else { throw 'SHA-256 MISMATCH — do not run' }
+```
+
+SHA-256 detects changes relative to the published checksum. It is not encryption, antivirus protection, or a substitute for a trusted publisher signature.
+
 ### Run from source
 
 Use Python 3.10 or later with Tcl/Tk. Python 3.13 x64 is the selected CI build environment.

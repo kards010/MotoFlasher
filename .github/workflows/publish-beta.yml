@@ -1,0 +1,76 @@
+name: Publish verified v1.2.2 beta
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful Windows build run ID (test its exact EXE first)
+        required: true
+        type: string
+      confirm_distribution_rights:
+        description: I have verified source and bundled dependency redistribution rights and notices
+        required: true
+        default: false
+        type: boolean
+      confirm_smoke_test:
+        description: I tested the exact EXE from this run on Windows
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: release-v1.2.2
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_distribution_rights && inputs.confirm_smoke_test
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
+    steps:
+      - name: Validate successful Windows build
+        id: verify
+        shell: pwsh
+        run: |
+          if ($env:BUILD_RUN_ID -notmatch '^[0-9]+$') { throw 'Invalid build run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_RUN_ID" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to fetch build run' }
+          if ($run.conclusion -ne 'success' -or $run.head_branch -ne 'main' -or $run.path -ne '.github/workflows/windows-build.yml' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) { throw 'Build must be successful on the main branch of this repository' }
+          if ($run.head_sha -notmatch '^[0-9a-f]{40}$') { throw 'Invalid build commit' }
+          "sha=$($run.head_sha)" >> $env:GITHUB_OUTPUT
+      - name: Download exact tested build
+        uses: actions/download-artifact@v4
+        with:
+          name: MotoFlasher-Windows-x64
+          path: release
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify executable SHA-256
+        shell: pwsh
+        run: |
+          $exe = 'release/MotoFlasher_by_Kards.exe'
+          $sum = 'release/SHA256SUMS.txt'
+          if (!(Test-Path $exe) -or !(Test-Path $sum)) { throw 'Release assets missing' }
+          $line = (Get-Content $sum -Raw).Trim()
+          if ($line -cnotmatch '^([a-f0-9]{64})  MotoFlasher_by_Kards\.exe$') { throw 'Invalid checksum file' }
+          $expected = $Matches[1]
+          $actual = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -cne $actual) { throw 'SHA-256 mismatch: publication blocked' }
+      - name: Publish beta without replacing existing release
+        shell: pwsh
+        env:
+          BUILD_SHA: ${{ steps.verify.outputs.sha }}
+        run: |
+          $notes = @'
+          Public beta for Windows x64. Verify SHA256SUMS.txt before running.
+          Firmware flashing can erase data or brick devices. Dry-Run is enabled by default. Downgrade and cross-ROM compatibility are not established. The EXE is not Authenticode-signed.
+          '@
+          gh release create v1.2.2 release/MotoFlasher_by_Kards.exe release/SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:BUILD_SHA --title "MotoFlasher by Kards v1.2.2" --prerelease --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw 'Release creation failed; existing assets were not overwritten' }
