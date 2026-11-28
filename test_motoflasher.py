@@ -533,6 +533,38 @@ class AvrGlobalConversionTests(unittest.TestCase):
                 m.reject_nonoriginal_avr_relock(converted)
 
 
+class AvrGlobalRefreshTests(unittest.TestCase):
+    def setUp(self):
+        self.props = dict(m.AVR_CN_ORIGINAL, **{
+            "ro.carrier": "teleu", "cpu": "SM8845 1.0", "ufs": "512GB SAMSUNG",
+            "radio": "PRC", "securestate": "flashing_unlocked:SDP",
+            "is-userspace": "no", "verity-state": "enforcing (0)",
+            "snapshot-update-status": "none", "current-slot": "a",
+            "version-bootloader": "MBM-3.0-avr_g-example-261006",
+            "ro.build.fingerprint": "motorola/avr_g/avr:17/A171WWH.15-43/inc:user/release-keys"
+        })
+
+    def test_exact_existing_global_identity(self):
+        self.assertTrue(m.avr_global_refresh_identity(self.props, {0: 5, 2: 5}, m.AVR_GLOBAL_SUPER))
+
+    def test_wrong_hardware_identity_or_firmware_rejected(self):
+        for change in ({"product": "other"}, {"sku": "XT2611-3"}, {"cid": "0x0032"},
+                       {"ro.carrier": "retcn"}, {"cpu": "MT6989"}, {"ufs": "256GB"},
+                       {"radio": "APEMEA"}, {"securestate": "flashing_locked:SDP"},
+                       {"is-userspace": "yes"}, {"verity-state": "disabled"},
+                       {"snapshot-update-status": "merging"}, {"current-slot": "unknown"},
+                       {"version-bootloader": "MBM-3.0-avr_cn-example-261109"},
+                       {"ro.build.fingerprint": "motorola/avr_g/avr:17/A171WWH.XX-00/inc:user/release-keys"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                m.avr_global_refresh_identity(dict(self.props, **change), {0: 5, 2: 5}, m.AVR_GLOBAL_SUPER)
+
+    def test_rollback_super_requirements(self):
+        for ril, size in (({}, m.AVR_GLOBAL_SUPER), ({0: 6, 2: 5}, m.AVR_GLOBAL_SUPER),
+                          ({0: 5, 2: 5}, m.AVR_CN_SUPER)):
+            with self.assertRaises(ValueError):
+                m.avr_global_refresh_identity(self.props, ril, size)
+
+
 class AvrGlobalRelockTests(unittest.TestCase):
     def setUp(self):
         self.props = dict(m.AVR_CN_ORIGINAL, **{"ro.carrier": "teleu", "cpu": "SM8845 1.0",

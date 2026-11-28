@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.3-dev.4 — Exact already-Global AVR stock reflashing (unreleased)
+
+- Recognize Fastboot product `avr` versus XML phone_model `avr_g` only for the pinned A171WWH.15-43 full Global XML on an already-Global XT2611-1. Verify exact source build, Global bootloader, teleu, unlocked Qualcomm identity, PRC radio, rollback telemetry, 20 GiB super, enforcing verity, normal vbmeta, and all reference files. Recheck freshly before writing.
+- Add a separate experimental full Global reflash confirmation and tests. No broad product mismatch bypass, no automatic relock, no protection against unverified locked-boot manufacturer trust.
+
 ## 1.2.3-dev.3 — Fresh-ADB Global relock screening (unreleased)
 
 - Accept an exact Global Android 17 boot observation from fresh authorized ADB after application restart, without requiring a same-session flash record. ADB does not attest completed flashing or safe locked boot.
