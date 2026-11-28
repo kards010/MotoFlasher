@@ -19,8 +19,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_TITLE = "MotoFlasher by Kards v1.2.2 - Universal Motorola & Lenovo Fastboot Utility"
-VERSION = "1.2.2"
+APP_TITLE = "MotoFlasher by Kards v1.2.3-dev - Motorola & Selected Lenovo Fastboot Utility"
+VERSION = "1.2.3-dev"
 
 ARB_PROTECTED_PARTITIONS = {
     "partition",
@@ -261,6 +261,33 @@ def legacy_preflight(props, model):
     raise ValueError("Product mismatch: legacy mode permits only an exact product or the explicitly recognized AVR variants.")
 
 
+def relock_identity(props, original, command):
+    """Conservative stock-only screening; not verification of installed signatures."""
+    commands = {"oem lock": ("oem", "lock"), "flashing lock": ("flashing", "lock")}
+    if command not in commands:
+        raise ValueError("Unsupported relock command.")
+    if bootloader_state(props) != "UNLOCKED":
+        raise ValueError("An explicitly unlocked bootloader is required.")
+    if props.get("is-userspace", "").strip().casefold() != "no":
+        raise ValueError("Relock requires bootloader Fastboot, not Fastbootd or unknown mode.")
+    hardware = " ".join(props.get(k, "") for k in ("cpu", "chipset", "processor", "platform", "soc", "ro.board.platform", "ro.hardware")).casefold()
+    if re.search(r"mediatek|dimensity|helio|\\bmt[0-9]{4}", hardware):
+        raise ValueError("MediaTek relock is not enabled in this development build; never relock after cross-region flashing.")
+    if not re.search(r"qualcomm|snapdragon|\\b(?:sm|msm|sdm)[0-9]{4}", hardware):
+        raise ValueError("Qualcomm chipset could not be established from device data.")
+    keys = ("product", "sku", "cid", "ro.carrier")
+    unknown = {"", "n/a", "unknown", "none", "null", "-"}
+    for k in keys:
+        actual = props.get(k, "").strip().casefold()
+        expected = original.get(k, "").strip().casefold()
+        if actual in unknown or expected in unknown or actual != expected:
+            raise ValueError(f"Original stock identity cannot be matched: {k}. Cross-region relock is not supported.")
+    for k in ("verity", "verity-state", "verity-mode", "ro.boot.veritymode"):
+        if k in props and props[k].strip().casefold() not in {"enforcing", "enabled", "yes", "true", "1"}:
+            raise ValueError("Device reports non-enforcing or unknown verity; relock blocked.")
+    return commands[command]
+
+
 def direct_patch(props):
     for key in ("ro.build.version.security_patch", "security-patch", "version-security-patch", "system-security-patch"):
         value = props.get(key, "")
@@ -397,6 +424,7 @@ class MotoFlasherApp:
         self.fw_patch_source = "unknown"
         self.loaded_xml = None
         self.last_device_props = {}
+        self.relock_session_blocks = set()
         self.device_ril = {}
         self._reconnect = None
         self._manual_profile = False
@@ -454,7 +482,7 @@ class MotoFlasherApp:
         self._init_ui()
         self._update_prereq_badges()
 
-        self._log("MotoFlasher by Kards v1.2.2 initialized (stock XML revision).", "info")
+        self._log(f"MotoFlasher by Kards v{VERSION} initialized (manual stock relock development).", "info")
         self._log(f"Session Log: {self.session_log_path}", "info")
         self._log(f"Fastboot: {self.fastboot_path}", "info")
         self._log(
@@ -826,7 +854,7 @@ class MotoFlasherApp:
             state="readonly",
             font=("Consolas", 9),
         ).pack(side="left")
-        ttk.Button(r3_bot, text="Check / Safe Relock...", command=self.safe_relock_bootloader).pack(side="right")
+        ttk.Button(r3_bot, text="Check / Relock...", command=self.safe_relock_bootloader).pack(side="right")
 
         # 4. Carrier Channel Configuration (ro.carrier)
         sec4 = ttk.LabelFrame(right_col, text="4. Carrier Channel Configuration (ro.carrier)", padding=8)
@@ -1766,7 +1794,92 @@ class MotoFlasherApp:
         self._run_quick_cmd(["oem", "unlock", key])
 
     def safe_relock_bootloader(self) -> None:
-        messagebox.showwarning("Relock blocked", "This release cannot verify installed firmware signatures, hardware SKU/CID and rollback state. Automatic relocking is disabled to reduce bricking risk. Use the manufacturer-supported process only after verifying stock firmware.", parent=self.root)
+        if self.dry_run_var.get():
+            messagebox.showinfo("Dry-Run enabled", "No relock command was sent. Disable Dry-Run only after independent stock compatibility verification.", parent=self.root)
+            return
+        target = self._quick_target()
+        if not target:
+            return
+        fb, serial = target
+        if serial in self.relock_session_blocks:
+            messagebox.showwarning("Relock blocked", "A live flash was attempted for this device in this session. Relock is a separate operation: first restore and verify exact original signed stock, boot Android successfully, then restart MotoFlasher and recheck identity.", parent=self.root)
+            return
+        command = self.relock_cmd_var.get()
+        self.quick_busy = True
+        def fail(exc):
+            self._log(f"Relock canceled or result uncertain: {exc}", "error")
+            messagebox.showwarning("Relock not confirmed", str(exc), parent=self.root)
+        def fresh():
+            if not self._target_present(fb, serial):
+                raise ValueError("Fastboot target changed or is not unique.")
+            rc, out = self._run_subprocess([fb, "-s", serial, "getvar", "all"], log_output=False, timeout=8)
+            if rc != 0:
+                raise ValueError("Fresh device identity could not be read.")
+            props = normalized_props(out)
+            rc, out = self._run_subprocess([fb, "-s", serial, "getvar", "is-userspace"], log_output=False, timeout=5)
+            if rc != 0:
+                raise ValueError("Bootloader Fastboot mode could not be confirmed.")
+            props["is-userspace"] = normalized_props(out).get("is-userspace", "")
+            rc, out = self._run_subprocess([fb, "-s", serial, "oem", "hw"], log_output=False, timeout=5)
+            if rc == 0:
+                for key, value in normalized_props(out).items():
+                    if key not in props or props[key].casefold() in ("unknown", "n/a", "none"):
+                        props[key] = value
+            return props
+        def confirm(props):
+            try:
+                # Original identity must come from an independent pre-conversion record.
+                raw = simpledialog.askstring("Original factory identity",
+                    "Enter ORIGINAL factory product, SKU, CID and software carrier from a trusted pre-flash record, separated by commas. Do not copy current converted values. Cross-region relock is not supported. Cancel if unsure.",
+                    parent=self.root)
+                if raw is None:
+                    self._finish_quick_command()
+                    return
+                values = [v.strip() for v in raw.split(",")]
+                if len(values) != 4:
+                    raise ValueError("Four original identity values are required.")
+                original = dict(zip(("product", "sku", "cid", "ro.carrier"), values))
+                args = relock_identity(props, original, command)
+                answer = simpledialog.askstring("Confirm manual stock relock",
+                    "This action can WIPE ALL USER DATA and permanently brick the device. MotoFlasher cannot verify installed signatures, rollback counters or factory identity independently.\n\n"
+                    "Only continue if the manufacturer supports the selected lock command, both bootable slots contain intact original-region signed stock, Android has booted successfully, rollback compatibility is independently verified, and you have a backup and recovery plan. Never relock after cross-region, mixed firmware or modified vbmeta.\n\n"
+                    "Type RELOCK to confirm these conditions and send exactly one lock command. Confirm on the phone only if appropriate.",
+                    parent=self.root)
+                if answer != "RELOCK":
+                    self._finish_quick_command()
+                    return
+            except Exception as exc:
+                try:
+                    fail(exc)
+                finally:
+                    self._finish_quick_command()
+                return
+            def execute():
+                try:
+                    # Repeat all device checks after the human confirmation.
+                    current = fresh()
+                    if relock_identity(current, original, command) != args or not self._target_present(fb, serial):
+                        raise ValueError("Relock conditions changed.")
+                    self.device_patch_cache.pop(serial, None)
+                    self._save_patch_cache()
+                    rc, _ = self._run_subprocess([fb, "-s", serial, *args], log_output=True, timeout=120)
+                    if rc != 0:
+                        raise RuntimeError("Lock command failed or timed out. Do not retry blindly; verify device state.")
+                    self._log("Lock command returned OKAY. Verify actual lock state and boot outcome; success is not established.", "warn")
+                    self.root.after(0, self._set_offline)
+                except Exception as exc:
+                    self.root.after(0, lambda exc=exc: fail(exc))
+                finally:
+                    self.root.after(0, self._finish_quick_command)
+            threading.Thread(target=execute, daemon=True).start()
+        def check():
+            try:
+                props = fresh()
+                self.root.after(0, lambda: confirm(props))
+            except Exception as exc:
+                self.root.after(0, lambda exc=exc: fail(exc))
+                self.root.after(0, self._finish_quick_command)
+        threading.Thread(target=check, daemon=True).start()
 
     def apply_carrier_channel(self) -> None:
         channel = self.carrier_select_var.get().strip()
@@ -1867,6 +1980,8 @@ class MotoFlasherApp:
         self.btn_start_flash.config(state="disabled")
         self.btn_abort_flash.config(state="normal")
         self.progress_bar["value"] = 0
+        if not is_dry:
+            self.relock_session_blocks.add(serial)
         plan = (active, is_dry, folder, fb, serial, vb, self.device_codename, legacy, self.fw_model)
         threading.Thread(target=self._flash_worker, args=plan, daemon=True).start()
 
@@ -2061,7 +2176,7 @@ class MotoFlasherApp:
     def show_about_dialog(self) -> None:
         messagebox.showinfo(
             "About MotoFlasher by Kards",
-            f"MotoFlasher by Kards v{VERSION}\nUniversal Motorola & Lenovo Fastboot Utility\n\nIncludes experimental legacy Safe Skip, conservative stock preflight and MD5 validation. Patch screening is not rollback verification.",
+            f"MotoFlasher by Kards v{VERSION}\nMotorola & selected Lenovo Fastboot Utility\n\nManual stock relock (development); cross-region relock unsupported. Includes experimental legacy Safe Skip, conservative stock preflight and MD5 validation. Patch screening is not rollback verification.",
             parent=self.root,
         )
 

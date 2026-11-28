@@ -2,7 +2,7 @@ name: Windows build and offline tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev-v1.2.3]
   pull_request:
     branches: [main]
   workflow_dispatch:

@@ -1,6 +1,6 @@
 # MotoFlasher by Kards
 
-**v1.2.2 · Windows x64 · Public beta**
+**v1.2.3-dev · Windows x64 · Development branch (not released)**
 
 An independent Windows firmware management utility designed for Motorola smartphones and selected Lenovo smartphones using Motorola-compatible Fastboot XML firmware packages. Built with Python and Tkinter. Developed as a community project by Kards, with AI-assisted development.
 
@@ -77,7 +77,11 @@ The batch script runs the offline tests, ensures a compatible PyInstaller is ins
 | Other Motorola/Lenovo models | Not yet established; see [compatibility guide](COMPATIBILITY.md) |
 | EDL/QFIL/QPST, MediaTek scatter, Unisoc PAC and OTA payload | Unsupported flashing formats |
 
-RIL telemetry is diagnostic, not a full target rollback gate. Patch dates are not rollback counters. Exact-product preflight may block related regional variants. GPT and dynamic partition analysis are not implemented. Experimental live mode requires an explicitly unlocked bootloader, but unlocking does not establish compatibility. Automatic relocking is disabled. MD5 checks confirm manifest consistency, not authenticity. Do not relock after unverified mixed firmware.
+RIL telemetry is diagnostic, not a full target rollback gate. Patch dates are not rollback counters. Exact-product preflight may block related regional variants. GPT and dynamic partition analysis are not implemented. Experimental live mode requires an explicitly unlocked bootloader, but unlocking does not establish compatibility. Automatic relocking remains disabled. A separate manual relock action is under development for independently verified original-region Qualcomm stock only; MediaTek, cross-region and uncertain identities are blocked. MD5 checks confirm manifest consistency, not authenticity. Do not relock after unverified mixed firmware.
+
+## Manual bootloader relock (development only)
+
+Section 3 offers Check / Relock with the manufacturer-supported lock command. It checks fresh Fastboot identity, explicit unlocked state, bootloader mode and identifiable Qualcomm hardware; it compares original product, SKU, CID and carrier supplied from an independent pre-flash record. It requires typed confirmation, does not pre-erase or auto-reboot, and blocks after a live flash in the same session. It does not establish authenticity, actual factory region, rollback compatibility or successful boot. Verify those independently. Never relock after cross-region or mixed firmware, especially on MediaTek. A command returning OKAY is not proof of a successful boot. Not hardware-tested.
 
 ## Logs and privacy
 

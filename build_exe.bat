@@ -3,11 +3,11 @@ setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0"
 set "APP_NAME=MotoFlasher_by_Kards"
 set "ENTRY_SCRIPT=motoflasher.py"
-set "STAGE_DIR=dist_build_v1_2_2"
+set "STAGE_DIR=dist_build_v1_2_3_dev"
 set "OUT_DIR=dist"
 
 echo =========================================================
-echo MotoFlasher by Kards v1.2.2 - Full XML revision - Windows build
+echo MotoFlasher by Kards v1.2.3-dev - manual stock relock - Windows build
 echo =========================================================
 if not exist "%ENTRY_SCRIPT%" (
     echo [ERROR] Missing %ENTRY_SCRIPT%.
@@ -47,7 +47,7 @@ if exist "moto_logo.png" set "PNG_ARG=--add-data=moto_logo.png;."
 if not exist "motoflasher.ico" echo [WARN] No icon found; using default icon.
 if not exist "moto_logo.png" echo [WARN] No logo found; using app fallback.
 
-%PY_CMD% -m PyInstaller --noconfirm --clean --onefile --windowed --distpath "%STAGE_DIR%" --workpath "build_v1_2_2" --name "%APP_NAME%" %ICON_ARG% %ICO_DATA% %PNG_ARG% "%ENTRY_SCRIPT%"
+%PY_CMD% -m PyInstaller --noconfirm --clean --onefile --windowed --distpath "%STAGE_DIR%" --workpath "build_v1_2_3_dev" --name "%APP_NAME%" %ICON_ARG% %ICO_DATA% %PNG_ARG% "%ENTRY_SCRIPT%"
 if errorlevel 1 goto :fail
 if not exist "%STAGE_DIR%\%APP_NAME%.exe" goto :fail
 if not exist "%OUT_DIR%" mkdir "%OUT_DIR%"

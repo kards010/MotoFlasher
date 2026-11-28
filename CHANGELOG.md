@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3-dev — Manual stock relock (unreleased)
+
+- Add explicit, manually confirmed original-region Qualcomm relock option, with fresh identity and mode checks. No automatic erase, reboot or retry.
+- Block MediaTek, unknown hardware/identity, conflicting carrier/SKU/CID/product and live flash attempts in the same session. Manufacturer approval, installed stock and rollback compatibility must be independently verified.
+- Add offline tests and development-branch Windows CI.
+
 ## 1.2.2 — Full XML / renamed revision
 
 - Renamed the entry point and tests to `motoflasher.py` and `test_motoflasher.py`.

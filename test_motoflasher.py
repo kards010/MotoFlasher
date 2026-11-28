@@ -366,5 +366,50 @@ class StockXMLRevisionTests(unittest.TestCase):
                     self.assertIn('Failed', app._finish_flash.call_args.args[0])
 
 
+class RelockPreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.original = {"product": "demo", "sku": "XT0000-1", "cid": "0x0032", "ro.carrier": "retus"}
+        self.props = dict(self.original, **{"cpu": "SM8650", "securestate": "flashing_unlocked:SDP",
+                                           "is-userspace": "no", "verity": "enforcing"})
+
+    def test_approved_command_mapping(self):
+        self.assertEqual(m.relock_identity(self.props, self.original, "oem lock"), ("oem", "lock"))
+        self.assertEqual(m.relock_identity(self.props, self.original, "flashing lock"), ("flashing", "lock"))
+        with self.assertRaises(ValueError):
+            m.relock_identity(self.props, self.original, "oem unlock")
+
+    def test_reject_unknown_or_mediatek(self):
+        for cpu in ("unknown", "", "MT6989", "MediaTek Dimensity", "Qualcomm MT6893"):
+            with self.subTest(cpu=cpu), self.assertRaises(ValueError):
+                m.relock_identity(dict(self.props, cpu=cpu), self.original, "oem lock")
+
+    def test_reject_cross_region_and_identity_mismatch(self):
+        for key, value in (("ro.carrier", "teleu"), ("sku", "XT0000-2"), ("cid", "0x0000"), ("product", "other"), ("sku", "unknown")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                m.relock_identity(dict(self.props, **{key: value}), self.original, "oem lock")
+
+    def test_reject_lock_and_fastbootd_and_verity(self):
+        for change in ({"securestate": "locked"}, {"unlocked": "no"}, {"is-userspace": "yes"},
+                       {"is-userspace": ""}, {"verity": "disabled"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                m.relock_identity(dict(self.props, **change), self.original, "oem lock")
+
+    def test_dry_run_never_starts_relock(self):
+        app = Mock()
+        app.dry_run_var.get.return_value = True
+        with patch.object(m.messagebox, "showinfo"):
+            m.MotoFlasherApp.safe_relock_bootloader(app)
+        app._quick_target.assert_not_called()
+
+    def test_live_flash_session_blocks_relock(self):
+        app = Mock()
+        app.dry_run_var.get.return_value = False
+        app._quick_target.return_value = ("fastboot", "TEST")
+        app.relock_session_blocks = {"TEST"}
+        with patch.object(m.messagebox, "showwarning"):
+            m.MotoFlasherApp.safe_relock_bootloader(app)
+        app._run_subprocess.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
