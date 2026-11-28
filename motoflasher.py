@@ -363,6 +363,111 @@ def avr_restored_target(props):
     return True
 
 
+# Reference files supplied for A171WWH.15-43. A matching hash identifies
+# the examined file, not its manufacturer authenticity or device trust.
+AVR_GLOBAL_MANIFEST = "d6eaa212a254665898892d749ff6491f15cc9bfa1d4e200b20e3c68763319c69"
+AVR_GLOBAL_BUILD = "A171WWH.15-43"
+AVR_GLOBAL_CRITICAL = {
+    "gpt.bin": "1bbb464816fb1ad1216a48f9a2453faf0fba20bafcb352d1cef96d8dabe889f5",
+    "bootloader.img": "4873a1dc55342b255e6d73ad98ae0623e266beb724b20377cae8f0241514c562",
+    "vbmeta.img": "12e0812d1160031c608e18836d1ceaa6973caed5e75d0470a9f14c16ca59a852",
+    "vbmeta_system.img": "1fe1ba71e92c68f6115f4aebb2a65318a08f1e8a33dad74e34eb25a351ec43ad",
+    "boot.img": "c7b26773ae76da32b4b12e15e664ef82f5b7c917b4cb3f7dcf217ab4247a1db6",
+    "init_boot.img": "60cef38f1ec2c35afd0bf58ffccb61dab3feef22e6851f8e14bc682ffff5d124",
+    "radio.img": "1632bfbc75d0eddb0afbf03ccdfb291132983cb3cde05a95997b7aea138b366d",
+}
+AVR_CN_SUPER = 26 * 1024**3
+AVR_GLOBAL_SUPER = 20 * 1024**3
+AVR_SPARSE_LIMIT = 256 * 1024**2
+
+
+def avr_global_identity(props, ril):
+    """Match the exact studied source, not a general cross-region allowlist."""
+    relock_identity(props, AVR_CN_ORIGINAL, "oem lock")
+    if not re.match(r"(?i)^SM8845(?:\s|$)", props.get("cpu", "").strip()):
+        raise ValueError("Global conversion requires SM8845.")
+    if not re.match(r"(?i)^512GB(?:\s|$)", props.get("ufs", "").strip()):
+        raise ValueError("Global conversion requires the studied 512 GB hardware.")
+    if props.get("radio", "").casefold() != "prc":
+        raise ValueError("Source PRC radio hardware not established.")
+    if not avr_fingerprint_matches(props.get("ro.build.fingerprint", ""), "avr_cn", AVR_CN_BUILD):
+        raise ValueError("Source must be the exact reference China build.")
+    if props.get("snapshot-update-status", "").casefold() != "none":
+        raise ValueError("Pending or unknown snapshot update state.")
+    if props.get("current-slot", "").strip().casefold() not in {"a", "b", "_a", "_b"}:
+        raise ValueError("Active slot could not be established.")
+    if any(type(ril.get(i)) is not int or ril[i] != 5 for i in (0, 2)):
+        raise ValueError("Fresh RIL locations 0 and 2 must match reference index 5.")
+    return True
+
+
+def avr_global_plan(manifest_hash, model, active, vb, legacy):
+    if manifest_hash != AVR_GLOBAL_MANIFEST or model.casefold() != "avr_g" or vb != "normal" or legacy:
+        raise ValueError("Use exact Global flashfile.xml, normal vbmeta, legacy Safe Skip OFF.")
+    if len(active) != 52 or sum(s["operation"] == "flash" for s in active) != 40:
+        raise ValueError("Complete 52-operation / 40-image Global reference sequence required.")
+    flashes = [s for s in active if s["operation"] == "flash"]
+    if [(s["partition"], s["filename"]) for s in flashes[:2]] != [("partition", "gpt.bin"), ("bootloader", "bootloader.img")]:
+        raise ValueError("Reference GPT and bootloader must precede other images.")
+    if [s["filename"] for s in flashes if s["partition"] == "super"] != [f"super.img_sparsechunk.{i}" for i in range(26)]:
+        raise ValueError("All 26 ordered Global super chunks are required.")
+    if not {"userdata", "metadata"}.issubset({s["partition"] for s in active if s["operation"] == "erase"}):
+        raise ValueError("Full reference userdata and metadata erase is required.")
+    if any(s["operation"].startswith("reboot") for s in active):
+        raise ValueError("Reference conversion must remain in Fastboot.")
+
+
+def sparse_expanded_size(path, capacity):
+    """Check Android sparse structure and expanded logical extent without expanding it."""
+    path = Path(path)
+    length = path.stat().st_size
+    with path.open("rb") as f:
+        head = f.read(28)
+        if len(head) != 28:
+            raise ValueError("Truncated sparse header")
+        magic, major, minor, hsize, csize, block, total, count, _ = struct.unpack("<I4H4I", head)
+        if (magic != 0xed26ff3a or major != 1 or hsize < 28 or csize < 12
+                or not block or block % 4 or total * block > capacity
+                or not total or not count or hsize > length or count > (length-hsize)//csize):
+            raise ValueError("Invalid sparse header or expanded size exceeds target capacity")
+        f.seek(hsize)
+        blocks = 0
+        for _ in range(count):
+            chunk = f.read(csize)
+            if len(chunk) != csize:
+                raise ValueError("Truncated sparse chunk header")
+            kind, _, num, size = struct.unpack_from("<2H2I", chunk)
+            payload = {0xcac1: num * block, 0xcac2: 4, 0xcac3: 0, 0xcac4: 4}.get(kind)
+            if payload is None or size != csize + payload or (kind == 0xcac4 and num != 0):
+                raise ValueError("Malformed sparse chunk")
+            blocks += num
+            if blocks > total or f.tell() + payload > length:
+                raise ValueError("Sparse chunk exceeds declared image extent")
+            f.seek(payload, 1)
+        if blocks != total or f.tell() != length:
+            raise ValueError("Sparse extent or file length mismatch")
+    return total * block
+
+
+def fastboot_numeric(output, key):
+    matches = re.findall(r"(?im)^\s*(?:\(bootloader\)\s*)?" + re.escape(key) + r":\s*(0x[0-9a-f]+|[0-9]+)\s*$", output)
+    values = {int(x, 16 if x.lower().startswith("0x") else 10) for x in matches}
+    if len(values) != 1:
+        raise ValueError(f"Missing or ambiguous {key}")
+    return values.pop()
+
+
+def reject_nonoriginal_avr_relock(props):
+    # Do not allow a mutable carrier string alone to make a converted
+    # PRC phone look like original stock, even after application restart.
+    if (props.get("product", "").casefold() == "avr" and
+            (props.get("sku", "").upper() == "XT2611-1" or props.get("radio", "").casefold() == "prc"
+             or props.get("cid", "").casefold() == "0x000b")):
+        if (props.get("ro.carrier", "").casefold() != "retcn" or
+                not avr_fingerprint_matches(props.get("ro.build.fingerprint", ""), "avr_cn")):
+            raise ValueError("PRC AVR relock requires original China firmware; Global conversion relock is blocked.")
+
+
 def direct_patch(props):
     for key in ("ro.build.version.security_patch", "security-patch", "version-security-patch", "system-security-patch"):
         value = props.get(key, "")
@@ -1538,7 +1643,7 @@ class MotoFlasherApp:
         self.fw_folder_var.set(str(fw_dir))
         self._log(f"Manifest product: {self.fw_model or 'Unknown'}", "info")
         # Auto-detect firmware carrier from folder/XML (underscore-safe so _TELEU_ matches)
-        detected_car = "retcn" if self.loaded_xml_hash == AVR_CN_MANIFEST else infer_carrier(fw_dir, raw_text)
+        detected_car = {AVR_CN_MANIFEST: "retcn", AVR_GLOBAL_MANIFEST: "teleu"}.get(self.loaded_xml_hash) or infer_carrier(fw_dir, raw_text)
         self.fw_carrier_var.set(f"FW Carrier: {detected_car or 'Unknown'}")
         self.carrier_select_var.set(detected_car)
         if detected_car:
@@ -1939,6 +2044,7 @@ class MotoFlasherApp:
                 if len(values) != 4:
                     raise ValueError("Four original identity values are required.")
                 original = dict(zip(("product", "sku", "cid", "ro.carrier"), values))
+                reject_nonoriginal_avr_relock(props)
                 args = relock_identity(props, original, command)
                 if receipt:
                     avr_restored_target(props)
@@ -1962,6 +2068,7 @@ class MotoFlasherApp:
                 try:
                     # Repeat all device checks after the human confirmation.
                     current = fresh()
+                    reject_nonoriginal_avr_relock(current)
                     if relock_identity(current, original, command) != args or not self._target_present(fb, serial):
                         raise ValueError("Relock conditions changed.")
                     if receipt:
@@ -2034,6 +2141,8 @@ class MotoFlasherApp:
         service = "servicefile" in self.loaded_xml.name.lower()
         restoration = (not is_dry and not legacy and self.loaded_xml_hash == AVR_CN_MANIFEST
                        and self.device_carrier.casefold() == "teleu")
+        conversion = (not is_dry and self.loaded_xml_hash == AVR_GLOBAL_MANIFEST
+                      and self.device_codename.casefold() == "avr" and self.device_carrier.casefold() == "retcn")
         try:
             if hashlib.sha256(self.loaded_xml.read_text(encoding="utf-8-sig").encode("utf-8")).hexdigest() != self.loaded_xml_hash:
                 raise ValueError("XML changed after loading. Reload it before proceeding.")
@@ -2043,7 +2152,18 @@ class MotoFlasherApp:
             if not is_dry:
                 if self.refresh_busy or not serial or serial == "N/A":
                     raise ValueError("Wait for Fastboot detection to finish with exactly one connected device.")
-                if legacy:
+                if conversion:
+                    avr_global_plan(self.loaded_xml_hash, self.fw_model, active, vb, legacy)
+                    avr_global_identity(self.last_device_props, self.device_ril)
+                    # Exact source build and pinned target AVB images were examined.
+                    # A date estimate alone is not used as rollback evidence.
+                    if self.fw_patch_source not in ("explicit XML", "AVB system property"):
+                        raise ValueError("Reference target security patch must be available from AVB or XML.")
+                    if parse_security_patch_tuple(self.fw_patch_var.get()) != (2026, 10, 1):
+                        raise ValueError("Unexpected target security patch.")
+                    if self.device_patch_source in ("device", "adb-cache") and parse_security_patch_tuple(self.device_sec_patch) != (2026, 10, 1):
+                        raise ValueError("Reported source patch conflicts with reference China build.")
+                elif legacy:
                     if self.device_bl_state != "UNLOCKED":
                         raise ValueError("Experimental legacy mode requires an explicitly unlocked bootloader. Your locked or unknown device cannot use live legacy flashing.")
                     legacy_preflight(self.last_device_props, self.fw_model)
@@ -2082,7 +2202,13 @@ class MotoFlasherApp:
         if not is_dry:
             self.quick_busy = True
             try:
-                if legacy:
+                if conversion:
+                    confirmed = simpledialog.askstring("Experimental AVR China-to-Global conversion",
+                        "XT2611-1 / PRC / 512 GB / China A171WWH.42-35-16 to Global A171WWH.15-43. This is NOT a validated safe conversion. It WILL erase user data.\n\n"
+                        "The target CID differs (0x0032 vs 0x000B), super shrinks from 26 to 20 GiB, bootloader is a different regional and older build, and radio erases modemst1/2. Two AVB counters match, but low-level rollback, hardware trust, radio and GPT safety remain unverified. A hard brick or loss of network service is possible. Recovery firmware alone may not recover a hard brick.\n\n"
+                        "Proceed only after independently verifying firmware authenticity, hardware/partition/bootloader compatibility, rollback and recovery access. Do not relock Global firmware. No automatic reboot or relock.\n\n"
+                        "Type EXPERIMENTAL GLOBAL to accept these risks:", parent=self.root) == "EXPERIMENTAL GLOBAL"
+                elif legacy:
                     omitted = ", ".join(s["partition"] or s["var"] for s in self.steps if not s["enabled"])
                     confirmed = simpledialog.askstring("Experimental legacy downgrade",
                         f"Device: {self.device_codename} / target: {self.fw_model}\n"
@@ -2113,7 +2239,7 @@ class MotoFlasherApp:
         if not is_dry:
             self.relock_session_blocks.add(serial)
             self.restoration_receipts.pop(serial, None)
-        plan = (active, is_dry, folder, fb, serial, vb, self.device_codename, legacy, self.fw_model, restoration)
+        plan = (active, is_dry, folder, fb, serial, vb, self.device_codename, legacy, self.fw_model, restoration, conversion)
         threading.Thread(target=self._flash_worker, args=plan, daemon=True).start()
 
     def abort_flash_sequence(self) -> None:
@@ -2131,7 +2257,7 @@ class MotoFlasherApp:
                 h.update(chunk)
         return h.hexdigest().lower() == expected_md5.lower()
 
-    def _flash_worker(self, active_steps, is_dry, fw_dir, fb, serial, vb_mode, product, legacy=False, model="", restoration=False) -> None:
+    def _flash_worker(self, active_steps, is_dry, fw_dir, fb, serial, vb_mode, product, legacy=False, model="", restoration=False, conversion=False) -> None:
         total = len(active_steps)
         started = time.monotonic()
         def status(step, value):
@@ -2145,6 +2271,17 @@ class MotoFlasherApp:
         result = "Failed"
         try:
             commands = []
+            if conversion:
+                if is_dry or restoration or legacy or vb_mode != "normal":
+                    raise ValueError("Invalid Global conversion execution mode.")
+                avr_global_plan(AVR_GLOBAL_MANIFEST, model, active_steps, vb_mode, legacy)
+                for name, expected in AVR_GLOBAL_CRITICAL.items():
+                    if sha256_file(safe_image_path(fw_dir, name)) != expected:
+                        raise ValueError(f"Global reference SHA-256 mismatch: {name}")
+                for step in active_steps:
+                    if step["operation"] == "flash" and step["partition"] == "super":
+                        sparse_expanded_size(safe_image_path(fw_dir, step["filename"]), AVR_GLOBAL_SUPER)
+                self._log("All reference super sparse image structures fit the target 20 GiB extent; this does not prove GPT compatibility.", "info")
             if restoration:
                 if is_dry or legacy or vb_mode != "normal":
                     raise ValueError("Invalid restoration execution mode.")
@@ -2191,6 +2328,19 @@ class MotoFlasherApp:
                     if rc != 0:
                         raise ValueError("Fresh restoration rollback counters unavailable.")
                     avr_restore_identity(fresh, parse_ril(out))
+                if conversion:
+                    rc, out = self._run_subprocess([fb, "-s", serial, "getvar", "all"], log_output=False, timeout=8)
+                    if rc != 0:
+                        raise ValueError("Fresh Global conversion identity unavailable.")
+                    fresh = normalized_props(out)
+                    rc, out = self._run_subprocess([fb, "-s", serial, "oem", "read_sv"], log_output=False, timeout=5)
+                    if rc != 0:
+                        raise ValueError("Fresh rollback counters unavailable.")
+                    avr_global_identity(fresh, parse_ril(out))
+                    for key, expected in (("partition-size:super", AVR_CN_SUPER), ("max-sparse-size", AVR_SPARSE_LIMIT)):
+                        rc, out = self._run_subprocess([fb, "-s", serial, "getvar", key], log_output=False, timeout=5)
+                        if rc != 0 or fastboot_numeric(out, key) != expected:
+                            raise ValueError(f"Fresh {key} differs from studied source.")
             if not is_dry:
                 self.device_patch_cache.pop(serial, None)
                 self._save_patch_cache()
@@ -2199,6 +2349,9 @@ class MotoFlasherApp:
                     result = "Aborted (between steps)"
                     return
                 cmd = [fb] + (["-s", serial] if serial and serial != "N/A" else []) + args
+                if conversion and step["operation"] == "flash" and step["partition"] == "super":
+                    # AOSP Fastboot -S constrains resparse transfer size.
+                    cmd = [fb, "-s", serial, "-S", str(AVR_SPARSE_LIMIT)] + args
                 if is_dry:
                     if vb_mode == "disable_verity" and step["operation"] == "flash" and step["partition"].lower().startswith("vbmeta"):
                         self._log("[DRY-RUN] Experimental modified vbmeta; not proof of compatibility.", "warn")
@@ -2212,6 +2365,12 @@ class MotoFlasherApp:
                     if self.abort_requested:
                         result = "Aborted (between steps)"
                         return
+                    if conversion and step["operation"] == "flash":
+                        name = step["filename"]
+                        if name in AVR_GLOBAL_CRITICAL and sha256_file(Path(args[-1])) != AVR_GLOBAL_CRITICAL[name]:
+                            raise ValueError("Global reference critical image changed after preflight.")
+                        if step["partition"] == "super":
+                            sparse_expanded_size(Path(args[-1]), AVR_GLOBAL_SUPER)
                     if restoration and step["operation"] == "flash" and step["filename"] in AVR_CN_CRITICAL:
                         if sha256_file(Path(args[-1])) != AVR_CN_CRITICAL[step["filename"]]:
                             raise ValueError("Reference critical image changed after preflight.")
@@ -2219,12 +2378,20 @@ class MotoFlasherApp:
                     rc, output = self._run_subprocess(cmd, log_output=True, timeout=600)
                     if rollback_warning(output):
                         self._log("Anti-rollback downgrade warning: relock is not permitted for this sequence.", "warn")
-                        if restoration:
+                        if restoration or conversion:
                             status(step, "FAILED (rollback warning)")
-                            raise RuntimeError("Reference restoration stopped on rollback warning; do not relock.")
+                            raise RuntimeError("Regional reference flash stopped on rollback warning; do not relock.")
                     if rc != 0:
                         status(step, "FAILED")
                         raise RuntimeError(f"Stopped at step #{step['num']}; check device state before retrying.")
+                    if conversion and args[:2] == ["flash", "partition"]:
+                        if not self._target_present(fb, serial):
+                            raise ValueError("Target disappeared after GPT write; do not continue.")
+                        size_rc, size_out = self._run_subprocess([fb, "-s", serial, "getvar", "partition-size:super"], log_output=False, timeout=5)
+                        if size_rc != 0 or fastboot_numeric(size_out, "partition-size:super") != AVR_GLOBAL_SUPER:
+                            status(step, "GPT written; size unconfirmed")
+                            raise RuntimeError("GPT command returned OKAY but target 20 GiB super capacity not established. Stop; no automatic reboot or retry.")
+                        self._log("Post-GPT super capacity is 20 GiB. Full partition compatibility remains unverified.", "info")
                     if args in (["reboot-bootloader"], ["reboot", "bootloader"], ["reboot", "fastboot"]):
                         # Allow USB re-enumeration, then require same target and requested mode.
                         time.sleep(2)
@@ -2244,6 +2411,10 @@ class MotoFlasherApp:
                     status(step, "OKAY")
                 pct = int(idx * 100 / total)
                 self.root.after(0, lambda p=pct, i=idx: (self.progress_bar.configure(value=p), self.progress_pct_var.set(f"Step {i}/{total} ({p}%)")))
+            if conversion:
+                if self.abort_requested or not self._target_present(fb, serial):
+                    raise ValueError("Global conversion completion or target connection not established.")
+                self._log("Global reference XML commands completed. Apply teleu only if appropriate, verify Android boot/network and keep bootloader unlocked. No relock receipt is issued.", "warn")
             if restoration:
                 if self.abort_requested or not self._target_present(fb, serial):
                     raise ValueError("Restoration completion or target connection could not be established.")

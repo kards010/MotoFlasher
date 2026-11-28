@@ -470,5 +470,68 @@ class AvrRestorationTests(unittest.TestCase):
         app._run_subprocess.assert_not_called()
 
 
+class AvrGlobalConversionTests(unittest.TestCase):
+    def setUp(self):
+        self.source = dict(m.AVR_CN_ORIGINAL, **{"cpu": "SM8845 1.0", "ufs": "512GB vendor",
+            "radio": "PRC", "securestate": "flashing_unlocked:SDP", "is-userspace": "no",
+            "verity-state": "enforcing (0)", "snapshot-update-status": "none", "current-slot": "a",
+            "ro.build.fingerprint": "Lenovo/avr_cn/avr:17/A171WWH.42-35-16/inc:user/release-keys"})
+
+    def test_exact_source_and_reject_unknown(self):
+        self.assertTrue(m.avr_global_identity(self.source, {0: 5, 2: 5}))
+        for changes in ({"sku": "XT2611-3"}, {"ufs": "256GB"}, {"cid": "0x0032"},
+                        {"securestate": "locked"}, {"cpu": "MT6989"}, {"radio": "APEMEA"},
+                        {"is-userspace": "yes"}, {"snapshot-update-status": "merging"},
+                        {"ro.build.fingerprint": "unknown"}, {"ro.carrier": "teleu"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                m.avr_global_identity(dict(self.source, **changes), {0: 5, 2: 5})
+        for ril in ({}, {0: 5}, {0: 6, 2: 5}, {0: 5, 2: 2}):
+            with self.assertRaises(ValueError):
+                m.avr_global_identity(self.source, ril)
+
+    def test_full_reference_plan_only(self):
+        steps = [step(part="partition", name="gpt.bin"), step(part="bootloader", name="bootloader.img")]
+        steps += [step() for _ in range(12)]
+        steps += [step(part="super", name=f"super.img_sparsechunk.{i}") for i in range(26)]
+        steps += [step("erase", "userdata", ""), step("erase", "metadata", "")]
+        steps += [step("oem", "", "", "fb_mode_clear") for _ in range(10)]
+        m.avr_global_plan(m.AVR_GLOBAL_MANIFEST, "avr_g", steps, "normal", False)
+        for args in (("wrong", "avr_g", steps, "normal", False),
+                     (m.AVR_GLOBAL_MANIFEST, "avr_g", steps[:-1], "normal", False),
+                     (m.AVR_GLOBAL_MANIFEST, "avr_g", steps, "skip", False),
+                     (m.AVR_GLOBAL_MANIFEST, "avr_g", steps, "normal", True),
+                     (m.AVR_GLOBAL_MANIFEST, "avr_g", list(reversed(steps)), "normal", False)):
+            with self.assertRaises(ValueError):
+                m.avr_global_plan(*args)
+
+    def test_sparse_structure_and_capacity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "super.img"
+            header = struct.pack("<I4H4I", 0xed26ff3a, 1, 0, 28, 12, 4096, 2, 2, 0)
+            payload = struct.pack("<2H2I", 0xcac2, 0, 1, 16) + b"\0"*4
+            payload += struct.pack("<2H2I", 0xcac3, 0, 1, 12)
+            path.write_bytes(header + payload)
+            self.assertEqual(m.sparse_expanded_size(path, 8192), 8192)
+            with self.assertRaises(ValueError):
+                m.sparse_expanded_size(path, 4096)
+            path.write_bytes(header + payload[:-1])
+            with self.assertRaises(ValueError):
+                m.sparse_expanded_size(path, 8192)
+
+    def test_fastboot_numeric_is_unambiguous(self):
+        self.assertEqual(m.fastboot_numeric("partition-size:super: 0x500000000", "partition-size:super"), 20*1024**3)
+        self.assertEqual(m.fastboot_numeric("max-sparse-size: 268435456", "max-sparse-size"), 256*1024**2)
+        with self.assertRaises(ValueError):
+            m.fastboot_numeric("max-sparse-size: 1\nmax-sparse-size: 2", "max-sparse-size")
+
+    def test_converted_prc_relock_block_even_if_carrier_changed(self):
+        m.reject_nonoriginal_avr_relock(self.source)
+        for carrier in ("retcn", "teleu"):
+            converted = dict(self.source, **{"ro.carrier": carrier, "ro.build.fingerprint":
+                "motorola/avr_g/avr:17/A171WWH.15-43/inc:user/release-keys"})
+            with self.assertRaises(ValueError):
+                m.reject_nonoriginal_avr_relock(converted)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -22,7 +22,7 @@ These are research candidates, not a live-flashing approval list. No additional 
 
 | Device | Model / platform | Evidence and current status |
 | --- | --- | --- |
-| Legion Y70 (2026) | XT2611-1 / avr; China firmware avr_cn | Manufacturer-style XML packages analyzed; historical v1.0 stock Fastboot sequence completed, but successful Android boot was not independently established. Current beta not hardware-validated. Exact-product stock preflight may block avr versus avr_cn; v1.2.3-dev includes a narrow experimental original-China restoration exception for the studied 512 GB XT2611-1 build, not general cross-region flashing. See README. |
+| Legion Y70 (2026) | XT2611-1 / avr; China firmware avr_cn | Manufacturer-style XML packages analyzed; historical v1.0 stock Fastboot sequence completed, but successful Android boot was not independently established. Current beta not hardware-validated. Exact-product stock preflight may block avr versus avr_cn; v1.2.3-dev includes a narrow experimental original-China restoration exception for the studied 512 GB XT2611-1 build, plus a narrowly scoped experimental China-to-Global A171WWH.15-43 profile. No general cross-region compatibility or converted relock support. See README. |
 | K12 Pro | XT2091-7 / XT2091-8, cebu | Candidate; related device platform and public firmware listings. Exact XML contents and beta hardware behavior not validated. |
 | K12 Note | XT2083-4, guamp | Candidate; public firmware listings. Exact XML and hardware behavior not validated. |
 | K13 Note | XT2127-3, capri (documented variant) | Candidate; exact XML and hardware behavior not validated. Other SKUs must be assessed separately. |

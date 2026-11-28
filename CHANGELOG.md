@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3-dev — Experimental AVR regional conversion (unreleased)
+
+- Add exact-reference China-to-Global profile for A171WWH.15-43, 52 operations / 40 images, with seven pinned image hashes, source identity, rollback screening, full MD5 checks, sparse structure bounds, and post-GPT 20 GiB capacity check.
+- Cap super transfer size using Fastboot -S 256 MiB. Stop on regional rollback warnings. No automatic reboot or relock; block converted PRC AVR relock even after carrier changes.
+- Live compatibility remains unverified; CID, regional bootloader and radio differences remain risks.
+
 ## 1.2.3-dev — Original-China AVR restoration and manual stock relock (unreleased)
 
 - Add narrow experimental full-stock return-to-China profile for the reference XT2611-1 512 GB build; pin manifest and six critical hashes, retain full XML MD5 and fresh RIL checks.
