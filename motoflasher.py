@@ -1,0 +1,2117 @@
+import ctypes
+import datetime
+import hashlib
+import json
+import os
+import re
+import queue
+import shutil
+import struct
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.request
+import webbrowser
+import xml.etree.ElementTree as ET
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+APP_TITLE = "MotoFlasher by Kards v1.2.2 - Universal Motorola & Lenovo Fastboot Utility"
+VERSION = "1.2.2"
+
+ARB_PROTECTED_PARTITIONS = {
+    "partition",
+    "bootloader",
+    "preloader",
+    "abl",
+    "xbl",
+    "xbl_config",
+    "tz",
+    "rpm",
+    "hyp",
+    "devcfg",
+    "keymaster",
+    "aop",
+    "qupfw",
+    "uefisecapp",
+}
+
+ARB_PROTECTED_FILES = {
+    "gpt.bin",
+    "bootloader.img",
+    "preloader.bin",
+}
+
+COMMON_CARRIERS = [
+    "retus",
+    "reteu",
+    "teleu",
+    "retcn",
+    "retgb",
+    "retde",
+    "retapac",
+    "retin",
+    "retbr",
+    "retla",
+    "tmo",
+    "vzw",
+    "att",
+    "openchina",
+]
+
+
+def _app_base_dir() -> Path:
+    """Return directory containing the EXE or script."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+def _resource_path(filename: str) -> Path:
+    """Resolve bundled PyInstaller asset or local file path."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidate = Path(meipass) / filename
+        if candidate.exists():
+            return candidate
+    return _app_base_dir() / filename
+
+
+def parse_security_patch_tuple(text: str):
+    """Parse a real calendar date; month-only metadata is not an exact patch date."""
+    m = re.search(r"(?<!\d)(20\d{2})[-_/.](\d{2})[-_/.](\d{2})(?!\d)", str(text or ""))
+    if m:
+        try:
+            d = datetime.date(*map(int, m.groups()))
+            return d.year, d.month, d.day
+        except ValueError:
+            pass
+    return None
+
+def is_lower_security_patch(device_patch: str, firmware_patch: str):
+    """Return True for an older patch, False for equal/newer, None for unknown."""
+    d = parse_security_patch_tuple(device_patch)
+    f = parse_security_patch_tuple(firmware_patch)
+    if not d or not f:
+        return None
+    return f < d
+
+
+def decode_android_boot_image_patch(image_path: Path):
+    """Return a month-level boot header hint, not a verified system patch or rollback index."""
+    try:
+        with image_path.open("rb") as f:
+            head = f.read(48)
+        if len(head) < 48 or head[:8] != b"ANDROID!":
+            return None
+        version = struct.unpack_from("<I", head, 40)[0]
+        if version not in (0, 1, 2, 3, 4):
+            return None
+        os_version = struct.unpack_from("<I", head, 16 if version >= 3 else 44)[0]
+        patch = os_version & 0x7ff
+        year, month = 2000 + (patch >> 4), patch & 15
+        if 2018 <= year <= 2035 and 1 <= month <= 12:
+            return f"{year:04d}-{month:02d}-01"
+    except OSError:
+        pass
+    return None
+
+def estimate_moto_build_date(build_tag: str):
+    """Estimate (YYYY-MM-01) from Motorola build tag such as W3WW36.65-64-4 (2026) or A171WWH.42-35 (2026-10-01)."""
+    if not build_tag:
+        return None
+    # New Motorola/Lenovo 2026+ style: A171... -> 2026-10-01, A172... -> 2026-11-01
+    m_new = re.match(r"^A(1[5-9])(\d)", build_tag.upper())
+    if m_new:
+        and_ver = int(m_new.group(1))
+        sub = int(m_new.group(2))
+        year = 2009 + and_ver
+        sub_months = {0: 8, 1: 10, 2: 11, 3: 12}
+        month = sub_months.get(sub, min(12, max(1, (sub * 2) + 8)))
+        return f"{year:04d}-{month:02d}-01"
+    # Classic Motorola letter-year code: U=2024 (A14), V=2025 (A15), W=2026 (A16), X=2027 (A17)
+    letter_years = {"T": 2023, "U": 2024, "V": 2025, "W": 2026, "X": 2027, "Y": 2028}
+    m_old = re.match(r"^([T-Y])(\d?)[A-Z]{2,3}(\d{2})\.", build_tag.upper())
+    if m_old:
+        year = letter_years[m_old.group(1)]
+        q = int(m_old.group(2) or "1")
+        month = min(12, max(1, ((q - 1) * 3) + 2))
+        return f"{year:04d}-{month:02d}-01"
+    return None
+
+
+TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
+DATA_ERASE = {"userdata", "metadata", "cache"}
+STOCK_CONFIG_ERASE = {"debug_token", "carrier", "ddr", "apdp", "apdpb"}
+STOCK_CONFIG_OEM = {"config unset console", "config unset cmdl"}
+ALLOWED_ERASE = DATA_ERASE | STOCK_CONFIG_ERASE
+
+
+def safe_image_path(folder, filename):
+    # Reject absolute paths, Windows drive/UNC paths, traversal and option injection.
+    if not filename or not TOKEN.fullmatch(filename):
+        raise ValueError(f"Unsafe or unsupported image filename: {filename!r}")
+    root = Path(folder).resolve()
+    path = (root / filename).resolve()
+    if path.parent != root or not path.is_file():
+        raise ValueError(f"Missing or out-of-folder image: {filename}")
+    return path
+
+
+def step_args(step, folder, vb_mode="normal"):
+    """Allow only known Motorola stock-manifest operations; no arbitrary OEM commands."""
+    op, part, name, var = (step[k] for k in ("operation", "partition", "filename", "var"))
+    if op == "flash" and TOKEN.fullmatch(part) and name and not var:
+        flags = ["--disable-verity", "--disable-verification"] if is_vbmeta_step(step) and vb_mode == "disable_verity" else []
+        return flags + ["flash", part, str(safe_image_path(folder, name))]
+    if op == "erase" and part in ALLOWED_ERASE and not name and not var:
+        return ["erase", part]
+    if op == "getvar" and TOKEN.fullmatch(var) and not part and not name:
+        return ["getvar", var]
+    if op == "oem" and not part and not name:
+        if var in ("fb_mode_set", "fb_mode_clear"):
+            return ["oem", var]
+        if var in STOCK_CONFIG_OEM:
+            return ["oem", *var.split()]
+    if op in ("reboot", "reboot-bootloader", "reboot-fastboot") and not part and not name:
+        if op == "reboot" and var in ("", "fastboot", "bootloader"):
+            return ["reboot"] + ([var] if var else [])
+        if not var and op != "reboot":
+            return ["reboot-bootloader"] if op == "reboot-bootloader" else ["reboot", "fastboot"]
+    raise ValueError(f"Unsupported or unsafe XML step #{step['num']}: {op} {part} {var}")
+
+
+def protected_step(step):
+    part = re.sub(r"_[ab]$", "", step["partition"].lower())
+    return part in ARB_PROTECTED_PARTITIONS | {"gpt"} or step["filename"].lower() in ARB_PROTECTED_FILES
+
+
+def is_vbmeta_step(step):
+    return step["operation"] == "flash" and step["partition"].lower().startswith("vbmeta")
+
+
+def legacy_skip_reason(step, vb_mode, service=False):
+    """Explicit legacy image exclusions and Keep Data policy."""
+    op, part = step["operation"], step["partition"].lower()
+    if op == "flash" and protected_step(step):
+        return "Skipped (legacy GPT/BL)"
+    if is_vbmeta_step(step) and vb_mode == "skip":
+        return "Skipped (vbmeta)"
+    if service and op == "erase" and part in DATA_ERASE:
+        return "Skipped (Keep Data)"
+    # Recognized manufacturer cleanup steps remain in the legacy XML sequence.
+    return ""
+
+
+def normalized_props(output):
+    props, indexed = {}, {}
+    for line in output.splitlines():
+        line = re.sub(r"^\(bootloader\)\s*", "", line.strip())
+        m = re.match(r"^([A-Za-z0-9_.-]+)(?:\[(\d+)\])?\s*[:=]\s*(.*)$", line)
+        if m and m[3] and not m[3].lower().startswith(("not found", "unknown variable")):
+            k, i, v = m[1].lower(), m[2], m[3].strip()
+            if i is None:
+                props.setdefault(k, v)
+            else:
+                indexed.setdefault(k, {}).setdefault(int(i), v)
+    for k, chunks in indexed.items():
+        if sorted(chunks) == list(range(len(chunks))):
+            props.setdefault(k, "".join(chunks[i] for i in range(len(chunks))))
+    return props
+
+
+def bootloader_state(props):
+    """Require explicit lock information; a warranty flag is not unlock status."""
+    states = set()
+    for key in ("unlocked", "is-unlocked"):
+        value = props.get(key, "").strip().lower()
+        if value in ("yes", "true", "1"):
+            states.add("UNLOCKED")
+        elif value in ("no", "false", "0"):
+            states.add("LOCKED")
+    state = props.get("securestate", "").strip().lower().split(":", 1)[0]
+    if state in ("locked", "flashing_locked"):
+        states.add("LOCKED")
+    elif state in ("unlocked", "flashing_unlocked"):
+        states.add("UNLOCKED")
+    return next(iter(states)) if len(states) == 1 else "UNKNOWN"
+
+
+def legacy_preflight(props, model):
+    """Experimental only on a device that explicitly reports unlocked.
+    Permit the documented AVR regional pair for this project, not arbitrary aliases.
+    This is NOT verification of rollback, hardware or boot compatibility.
+    """
+    if bootloader_state(props) != "UNLOCKED":
+        raise ValueError("Legacy downgrade requires an explicitly unlocked bootloader. Locked or unknown state is blocked.")
+    product = props.get("product", "").casefold()
+    target = model.casefold()
+    if not product or not target:
+        raise ValueError("Missing product or target variant.")
+    if product == target:
+        return
+    fingerprint = props.get("ro.build.fingerprint", "").casefold().split("/")
+    variant = fingerprint[1] if len(fingerprint) >= 3 else ""
+    if (product == "avr" and target in {"avr_cn", "avr_g"} and variant in {"avr_cn", "avr_g"}
+            and props.get("sku", "").upper() in {"XT2611-1", "XT2611-3"}):
+        return
+    raise ValueError("Product mismatch: legacy mode permits only an exact product or the explicitly recognized AVR variants.")
+
+
+def direct_patch(props):
+    for key in ("ro.build.version.security_patch", "security-patch", "version-security-patch", "system-security-patch"):
+        value = props.get(key, "")
+        if re.fullmatch(r"20\d{2}-\d{2}-\d{2}", value) and parse_security_patch_tuple(value):
+            return value
+    return ""
+
+
+def fastboot_serials(output):
+    return [p[0] for line in output.splitlines() if len(p := line.split()) >= 2 and p[1] in ("fastboot", "fastbootd")]
+
+
+def avb_system_patches(path):
+    """Read system patch property descriptors from a standalone AVB0 image (metadata only)."""
+    try:
+        with Path(path).open("rb") as f:
+            header = f.read(256)
+            if len(header) != 256 or header[:4] != b"AVB0":
+                return set()
+            auth, aux = struct.unpack_from(">QQ", header, 12)
+            offset, size = struct.unpack_from(">QQ", header, 96)
+            if size > 4 * 1024 * 1024 or offset + size > aux:
+                return set()
+            f.seek(256 + auth + offset)
+            data = f.read(size)
+        if len(data) != size:
+            return set()
+        patches, i = set(), 0
+        while i < len(data):
+            if i + 16 > len(data):
+                return set()
+            tag, following = struct.unpack_from(">QQ", data, i)
+            end = i + 16 + following
+            if end > len(data) or following % 8:
+                return set()
+            if tag == 0 and following >= 16:
+                klen, vlen = struct.unpack_from(">QQ", data, i + 16)
+                start = i + 32
+                if start + klen + 1 + vlen + 1 > end:
+                    return set()
+                key = data[start:start+klen]
+                value_start = start + klen + 1
+                value = data[value_start:value_start+vlen]
+                if data[start+klen] != 0 or data[value_start+vlen] != 0:
+                    return set()
+                if key in (b"com.android.build.system.security_patch", b"ro.build.version.security_patch"):
+                    decoded = value.decode("ascii", errors="ignore")
+                    if direct_patch({"security-patch": decoded}):
+                        patches.add(decoded)
+            i = end
+        return patches
+    except (OSError, OverflowError, ValueError, struct.error):
+        return set()
+
+
+def infer_carrier(folder, manifest):
+    pattern = r"(?<![a-zA-Z0-9])(" + "|".join(COMMON_CARRIERS) + r")(?![a-zA-Z0-9])"
+    found = {m.lower() for m in re.findall(pattern, f"{Path(folder).name} {manifest}", re.I)}
+    return next(iter(found)) if len(found) == 1 else ""
+
+
+def parse_ril(output):
+    result = {}
+    for match in re.finditer(r"(?im)^\s*(?:\(bootloader\)\s*)?RIL\s*#(\d+)\s*=\s*(0x[0-9a-f]+|[0-9]+)\s*$", output):
+        idx, value = match.groups()
+        result[int(idx)] = int(value, 16 if value.lower().startswith('0x') else 10)
+    return result
+
+
+def redact_log_line(line):
+    line = re.sub(r"(?i)((?:\(bootloader\)\s*)?(?:serialno|imei2?|esimid|meid|iccid|uid|chipid)(?:/[^:\s]+)?\s*:\s*)[^\r\n]*", r"\1[REDACTED]", line)
+    line = re.sub(r"(?i)(\s-s\s+)\S+", r"\1[REDACTED]", line)
+    line = re.sub(r"(?i)^\s*\S+\s+(fastbootd?|device|unauthorized|offline)\s*$", r"[REDACTED] \1", line)
+    line = re.sub(r"(?i)(Detected Fastboot device: |Connected ADB device: )\S+", r"\1[REDACTED]", line)
+    return line
+
+
+def image_checksum(path, expected, cancel):
+    if not expected:
+        return "No MD5"
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", expected):
+        return "MD5 INVALID"
+    try:
+        h = hashlib.md5()
+        with Path(path).open('rb') as f:
+            while not cancel.is_set():
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    return "MD5 OK" if h.hexdigest().lower() == expected.lower() else "MD5 FAILED"
+                h.update(chunk)
+    except OSError:
+        return "MD5 FAILED (read error)"
+    return "Canceled"
+
+
+def flash_preflight(device_patch, firmware_patch, device_source, firmware_source, product, model, vb_mode, skip):
+    if not product or not model or product.casefold() != model.casefold():
+        raise ValueError("Firmware XML phone_model must exactly match the connected Fastboot product; no filename guesses.")
+    if device_source not in ("device", "adb-cache") or firmware_source not in ("explicit XML", "AVB system property"):
+        raise ValueError("Live flashing requires a directly reported device patch (or ADB cache) and an explicit firmware XML or AVB system security patch. Estimates are preview only.")
+    d, f = parse_security_patch_tuple(device_patch), parse_security_patch_tuple(firmware_patch)
+    if not d or not f or f < d:
+        raise ValueError("Unknown or older firmware security patch: live flash blocked. Dates are not rollback indexes.")
+    if vb_mode != "normal" or skip:
+        raise ValueError("Stock live flashing requires normal vbmeta and ARB skip off. Use experimental legacy mode only on an explicitly unlocked device.")
+
+
+
+class MotoFlasherApp:
+    """Native Windows Tkinter GUI for Motorola & Lenovo Fastboot Flashing."""
+
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title(APP_TITLE)
+        self.root.geometry("1260x760")
+        self.root.minsize(1100, 680)
+        self.root.configure(bg="#f0f0f0")
+
+        self._set_window_icon()
+
+        self.base_dir = _app_base_dir()
+        self.logs_dir = self.base_dir / "Logs"
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self.patch_cache_path = self.logs_dir / "device_patches_v1_1.json"
+        self.device_patch_cache = self._load_patch_cache()
+
+        self.is_flashing = False
+        self.abort_requested = False
+        self.refresh_busy = False
+        self._poll_after_id = None
+        self._pending_read = None
+        self.quick_busy = False
+        self.device_patch_source = "unknown"
+        self.fw_patch_source = "unknown"
+        self.loaded_xml = None
+        self.last_device_props = {}
+        self.device_ril = {}
+        self._reconnect = None
+        self._manual_profile = False
+        self._manual_patch = None
+        self._checksum_cancel = threading.Event()
+        self._checksum_generation = 0
+        self._checksum_results = {}
+        self._checksum_busy = False
+        self.fw_model = ""
+
+        self.adb_path = self._resolve_tool("adb.exe", "adb")
+        self.fastboot_path = self._resolve_tool("fastboot.exe", "fastboot")
+        self.session_log_path = self._create_session_log()
+
+        # Device state variables
+        self.conn_mode = "OFFLINE"
+        self.device_serial = "N/A"
+        self.device_codename = "N/A"
+        self.device_slot = "N/A"
+        self.device_carrier = "N/A"
+        self.device_cid = "N/A"
+        self.device_sec_patch = "N/A"
+        self.device_bl_state = "UNKNOWN"
+        self.last_logged_device_key = None
+
+        # Firmware & queue state
+        self.fw_folder_var = tk.StringVar(value="")
+        self.fastboot_bin_var = tk.StringVar(value=str(self.fastboot_path))
+        self.xml_profile_var = tk.StringVar(value="flashfile.xml")
+        self.arb_safe_var = tk.BooleanVar(value=False)
+        self.vbmeta_mode_var = tk.StringVar(value="normal")
+        self.dry_run_var = tk.BooleanVar(value=True)
+        self.enforce_md5_var = tk.BooleanVar(value=True)
+        self.stop_on_error_var = tk.BooleanVar(value=True)
+        self.carrier_select_var = tk.StringVar(value="")
+        self.relock_cmd_var = tk.StringVar(value="oem lock")
+        self.unlock_key_var = tk.StringVar(value="")
+        self.unlock_display_var = tk.StringVar(value="")
+        self.unlock_reveal_var = tk.BooleanVar(value=False)
+        self.queue_filter_var = tk.StringVar(value="")
+        self.checksum_summary_var = tk.StringVar(value="MD5: no firmware")
+
+        self.fw_carrier_var = tk.StringVar(value="FW Carrier: Unknown")
+        self.fw_patch_var = tk.StringVar(value="FW Patch: Unknown")
+        self.queue_summary_var = tk.StringVar(value="0 of 0 steps enabled")
+        self.status_bar_var = tk.StringVar(value="Ready.")
+        self.progress_pct_var = tk.StringVar(value="Idle (0%)")
+
+        self.unlock_data_clean = ""
+        self.raw_steps = []
+        self.steps = []
+
+        self._init_styles()
+        self._init_menu()
+        self._init_ui()
+        self._update_prereq_badges()
+
+        self._log("MotoFlasher by Kards v1.2.2 initialized (stock XML revision).", "info")
+        self._log(f"Session Log: {self.session_log_path}", "info")
+        self._log(f"Fastboot: {self.fastboot_path}", "info")
+        self._log(
+            "First-Time Setup: Settings -> About -> Device identifiers -> Tap Build number 7x -> Enable OEM Unlocking & USB Debugging.",
+            "info",
+        )
+
+        self.root.protocol("WM_DELETE_WINDOW", self._request_close)
+        self.root.after(150, lambda: self._refresh_device_worker(silent=False))
+
+    def _set_window_icon(self) -> None:
+        try:
+            ico_path = _resource_path("motoflasher.ico")
+            if ico_path.exists():
+                self.root.iconbitmap(default=str(ico_path))
+        except Exception:
+            pass
+
+    def _init_styles(self) -> None:
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("vista")
+        except tk.TclError:
+            try:
+                style.theme_use("clam")
+            except tk.TclError:
+                pass
+        style.configure("TLabelframe", background="#f0f0f0")
+        style.configure("TLabelframe.Label", background="#f0f0f0", foreground="#003366", font=("Segoe UI", 9, "bold"))
+        style.configure("Treeview", font=("Consolas", 9), rowheight=21)
+        style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
+
+    def _load_patch_cache(self) -> dict:
+        try:
+            if self.patch_cache_path.exists():
+                data = json.loads(self.patch_cache_path.read_text(encoding="utf-8"))
+                return {k: v for k, v in data.items() if isinstance(v, str) and re.fullmatch(r"20\d{2}-\d{2}-\d{2}", v) and parse_security_patch_tuple(v)} if isinstance(data, dict) else {}
+        except Exception:
+            pass
+        return {}
+
+    def _save_patch_cache(self) -> None:
+        try:
+            tmp = self.patch_cache_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.device_patch_cache, indent=2), encoding="utf-8")
+            tmp.replace(self.patch_cache_path)
+        except OSError:
+            pass
+
+    def _resolve_tool(self, win_name: str, unix_name: str) -> str:
+        candidates = [
+            _app_base_dir() / win_name,
+            _app_base_dir() / "platform-tools" / win_name,
+            Path("C:/adb") / win_name,
+            Path("C:/platform-tools") / win_name,
+        ]
+        for c in candidates:
+            if c.exists():
+                return str(c)
+        found = shutil.which(win_name) or shutil.which(unix_name)
+        return found if found else win_name
+
+    def _create_session_log(self) -> Path:
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        path = self.logs_dir / f"MotoFlasher_Log_{stamp}.txt"
+        try:
+            path.write_text(f"=== MotoFlasher by Kards v{VERSION} Session Log (stock XML revision) ===\n", encoding="utf-8")
+        except OSError:
+            pass
+        return path
+
+    def _log(self, message: str, tag: str = "stdout") -> None:
+        message = redact_log_line(message)
+        ts = datetime.datetime.now().strftime("%H:%M:%S")
+        line = f"[{ts}] {message}"
+
+        def _append():
+            if hasattr(self, "console_text"):
+                self.console_text.configure(state="normal")
+                self.console_text.insert("end", line + "\n", tag)
+                self.console_text.see("end")
+                self.console_text.configure(state="disabled")
+            self.status_bar_var.set(message[:130])
+
+        try:
+            self.root.after(0, _append)
+        except Exception:
+            pass
+
+        try:
+            with self.session_log_path.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+
+    def _init_menu(self) -> None:
+        menubar = tk.Menu(self.root)
+
+        file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(label="Select Firmware Folder...", command=self.browse_firmware_folder)
+        file_menu.add_command(label="Load Custom XML...", command=self.load_custom_xml_dialog)
+        file_menu.add_command(label="Download Stock Firmware...", command=self.open_download_fw_dialog)
+        file_menu.add_separator()
+        file_menu.add_command(label="Save Console Log As...", command=self.save_log_as)
+        file_menu.add_separator()
+        file_menu.add_command(label="Exit", command=self._request_close)
+        menubar.add_cascade(label="File", menu=file_menu)
+
+        dev_menu = tk.Menu(menubar, tearoff=0)
+        dev_menu.add_command(label="Refresh Device", command=lambda: self._refresh_device_worker(silent=False))
+        dev_menu.add_command(label="Read Device Info (getvar all)", command=lambda: self._run_quick_cmd(["getvar", "all"]))
+        dev_menu.add_command(label="Read Hardware Info (oem hw)", command=lambda: self._run_quick_cmd(["oem", "hw"]))
+        dev_menu.add_separator()
+        dev_menu.add_command(label="Reboot to System", command=lambda: self._run_quick_cmd(["reboot"]))
+        dev_menu.add_command(label="Reboot to Bootloader", command=lambda: self._run_quick_cmd(["reboot-bootloader"]))
+        dev_menu.add_command(label="Reboot to FastbootD", command=lambda: self._run_quick_cmd(["reboot", "fastboot"]))
+        dev_menu.add_command(label="Reboot to Recovery", command=lambda: self._run_quick_cmd(["reboot", "recovery"]))
+        dev_menu.add_separator()
+        dev_menu.add_command(label="Fix Fastboot Stuck (fb_mode_clear)", command=lambda: self._run_quick_cmd(["oem", "fb_mode_clear"]))
+        dev_menu.add_command(label="Erase Modemst 1 / 2...", command=self.erase_modemst_dialog)
+        menubar.add_cascade(label="Device", menu=dev_menu)
+
+        tools_menu = tk.Menu(menubar, tearoff=0)
+        tools_menu.add_command(label="Install ADB & Fastboot (Platform-Tools)", command=self.install_adb_fastboot)
+        tools_menu.add_command(label="Install Motorola Mobile USB Drivers", command=self.install_moto_drivers)
+        tools_menu.add_separator()
+        tools_menu.add_command(label="First-Time Setup Guide...", command=self.show_setup_guide)
+        tools_menu.add_command(label="Open Motorola Unlock Portal...", command=self.open_unlock_portal)
+        menubar.add_cascade(label="Tools", menu=tools_menu)
+
+        help_menu = tk.Menu(menubar, tearoff=0)
+        help_menu.add_command(label="First-Time Setup Guide", command=self.show_setup_guide)
+        help_menu.add_command(label="About MotoFlasher by Kards", command=self.show_about_dialog)
+        menubar.add_cascade(label="Help", menu=help_menu)
+
+        self.root.config(menu=menubar)
+
+    def _init_ui(self) -> None:
+        # Top Toolbar matching image_a5e65d.jpg
+        toolbar = tk.Frame(self.root, bg="#f0f0f0", bd=1, relief="raised", padx=6, pady=4)
+        toolbar.pack(fill="x")
+
+        tb_buttons = [
+            ("Refresh Device", lambda: self._refresh_device_worker(silent=False)),
+            ("Select FW Folder", self.browse_firmware_folder),
+            ("Download FW", self.open_download_fw_dialog),
+            ("getvar all", lambda: self._run_quick_cmd(["getvar", "all"])),
+            ("oem hw", lambda: self._run_quick_cmd(["oem", "hw"])),
+            ("Reboot Bootloader", lambda: self._run_quick_cmd(["reboot-bootloader"])),
+            ("Reboot FastbootD", lambda: self._run_quick_cmd(["reboot", "fastboot"])),
+            ("Fix Fastboot Stuck", lambda: self._run_quick_cmd(["oem", "fb_mode_clear"])),
+            ("Install ADB/Fastboot", self.install_adb_fastboot),
+            ("Moto USB Drivers", self.install_moto_drivers),
+        ]
+        for idx, (label, cmd) in enumerate(tb_buttons):
+            if idx in (3, 8):
+                tk.Frame(toolbar, width=1, bg="#c8c8c8").pack(side="left", fill="y", padx=5, pady=1)
+            ttk.Button(toolbar, text=label, command=cmd).pack(side="left", padx=2)
+
+        # Device Telemetry Strip
+        dev_strip = tk.Frame(self.root, bg="#ffffff", bd=1, relief="sunken", padx=10, pady=5)
+        dev_strip.pack(fill="x", padx=8, pady=(6, 3))
+
+        self.lbl_conn = self._make_telemetry_pair(dev_strip, "Connection:", "OFFLINE", "#c50f1f")
+        self.lbl_serial = self._make_telemetry_pair(dev_strip, "Serial:", "N/A", "#107c10")
+        self.lbl_codename = self._make_telemetry_pair(dev_strip, "Codename:", "N/A", "#111111")
+        self.lbl_slot = self._make_telemetry_pair(dev_strip, "Slot:", "N/A", "#111111")
+        self.lbl_carrier = self._make_telemetry_pair(dev_strip, "Carrier:", "N/A", "#5b21b6")
+        self.lbl_cid = self._make_telemetry_pair(dev_strip, "CID:", "N/A", "#111111")
+        self.lbl_sec_patch = self._make_telemetry_pair(dev_strip, "Sec Patch:", "Click to Set", "#005a9e", clickable=True)
+        self.lbl_bl = self._make_telemetry_pair(dev_strip, "Bootloader:", "UNKNOWN", "#b45309")
+
+        detail_strip = tk.Frame(self.root, bg="#ffffff", padx=10, pady=3)
+        detail_strip.pack(fill="x", padx=8, pady=(0, 3))
+        self.lbl_model = self._make_telemetry_pair(detail_strip, "SKU:", "N/A", "#111111")
+        self.lbl_variant = self._make_telemetry_pair(detail_strip, "Variant:", "N/A", "#111111")
+        self.lbl_android = self._make_telemetry_pair(detail_strip, "Android:", "N/A", "#111111")
+        self.lbl_ril = self._make_telemetry_pair(detail_strip, "RIL 0 / 2:", "Unknown", "#111111")
+        self.lbl_super = self._make_telemetry_pair(detail_strip, "Super:", "Unknown", "#111111")
+        self.lbl_battery = self._make_telemetry_pair(detail_strip, "Battery:", "Unknown", "#111111")
+        # First-Time Setup & Environment Prerequisites Banner
+        setup_bar = tk.Frame(self.root, bg="#fffbeb", highlightbackground="#d6c289", highlightthickness=1, padx=10, pady=4)
+        setup_bar.pack(fill="x", padx=8, pady=(0, 6))
+
+        tk.Label(
+            setup_bar,
+            text="First-Time Setup: Settings -> About -> Device identifiers (Tap Build number 7x) -> OEM Unlocking & USB Debugging |",
+            bg="#fffbeb",
+            fg="#78350f",
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="left")
+
+        tk.Label(setup_bar, text=" ADB/Fastboot: ", bg="#fffbeb", fg="#222222", font=("Segoe UI", 8)).pack(side="left")
+        self.lbl_adb_status = tk.Label(setup_bar, text="CHECKING", bg="#fffbeb", fg="#107c10", font=("Segoe UI", 8, "bold"))
+        self.lbl_adb_status.pack(side="left")
+
+        tk.Label(setup_bar, text="   Moto USB Driver: ", bg="#fffbeb", fg="#222222", font=("Segoe UI", 8)).pack(side="left")
+        self.lbl_driver_status = tk.Label(setup_bar, text="CHECKING", bg="#fffbeb", fg="#107c10", font=("Segoe UI", 8, "bold"))
+        self.lbl_driver_status.pack(side="left")
+
+        ttk.Button(setup_bar, text="Install Moto USB Drivers", command=self.install_moto_drivers).pack(side="right", padx=2)
+        ttk.Button(setup_bar, text="Install ADB & Fastboot", command=self.install_adb_fastboot).pack(side="right", padx=2)
+        ttk.Button(setup_bar, text="Setup Guide", command=self.show_setup_guide).pack(side="right", padx=2)
+
+        # Main Two-Column Workspace
+        workspace = tk.Frame(self.root, bg="#f0f0f0")
+        workspace.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        workspace.columnconfigure(0, weight=13)
+        workspace.columnconfigure(1, weight=10)
+        workspace.rowconfigure(0, weight=1)
+
+        left_col = tk.Frame(workspace, bg="#f0f0f0")
+        left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
+        left_col.rowconfigure(1, weight=1)
+        left_col.columnconfigure(0, weight=1)
+
+        right_col = tk.Frame(workspace, bg="#f0f0f0")
+        right_col.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
+        right_col.rowconfigure(3, weight=1)
+        right_col.columnconfigure(0, weight=1)
+
+        # 1. Stock Firmware & XML Profile
+        sec1 = ttk.LabelFrame(left_col, text="1. Stock Firmware & XML Profile", padding=8)
+        sec1.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        sec1.columnconfigure(1, weight=1)
+
+        tk.Label(sec1, text="Firmware Folder:", bg="#f0f0f0", font=("Segoe UI", 9)).grid(row=0, column=0, sticky="w", padx=(0, 6), pady=2)
+        ttk.Entry(sec1, state="readonly", textvariable=self.fw_folder_var, font=("Consolas", 9)).grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=2)
+        ttk.Button(sec1, text="Browse...", command=self.browse_firmware_folder).grid(row=0, column=2, pady=2)
+
+        tk.Label(sec1, text="Fastboot Binary:", bg="#f0f0f0", font=("Segoe UI", 9)).grid(row=1, column=0, sticky="w", padx=(0, 6), pady=2)
+        ttk.Entry(sec1, state="readonly", textvariable=self.fastboot_bin_var, font=("Consolas", 9)).grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=2)
+        ttk.Button(sec1, text="Browse...", command=self.browse_fastboot_binary).grid(row=1, column=2, pady=2)
+
+        xml_row = tk.Frame(sec1, bg="#f0f0f0")
+        xml_row.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        tk.Radiobutton(
+            xml_row,
+            text="flashfile.xml (Clean Install / Wipe)",
+            variable=self.xml_profile_var,
+            value="flashfile.xml",
+            bg="#f0f0f0",
+            font=("Segoe UI", 9, "bold"),
+            command=self._reload_selected_xml_profile,
+        ).pack(side="left", padx=(0, 12))
+        tk.Radiobutton(
+            xml_row,
+            text="servicefile.xml (Keep Data)",
+            variable=self.xml_profile_var,
+            value="servicefile.xml",
+            bg="#f0f0f0",
+            font=("Segoe UI", 9),
+            command=self._reload_selected_xml_profile,
+        ).pack(side="left")
+        ttk.Button(xml_row, text="Load Custom XML...", command=self.load_custom_xml_dialog).pack(side="right")
+
+        # 2. Partition Execution Queue
+        sec2 = ttk.LabelFrame(left_col, text="2. Partition Execution Queue", padding=8)
+        sec2.grid(row=1, column=0, sticky="nsew")
+        sec2.rowconfigure(1, weight=1)
+        sec2.columnconfigure(0, weight=1)
+
+        q_top = tk.Frame(sec2, bg="#f0f0f0")
+        q_top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Button(q_top, text="Select All", command=lambda: self._toggle_all_steps(True)).pack(side="left", padx=(0, 4))
+        ttk.Button(q_top, text="Clear All", command=lambda: self._toggle_all_steps(False)).pack(side="left", padx=(0, 8))
+
+        tk.Checkbutton(
+            q_top,
+            text="ARB Safe Skip (Legacy)",
+            variable=self.arb_safe_var,
+            bg="#f0f0f0",
+            font=("Segoe UI", 9, "bold"),
+            command=self._on_arb_toggle,
+        ).pack(side="left")
+
+        vb_box = ttk.Combobox(
+            q_top,
+            textvariable=self.vbmeta_mode_var,
+            values=["normal", "skip", "disable_verity"],
+            width=14,
+            state="readonly",
+            font=("Consolas", 9),
+        )
+        vb_box.pack(side="right")
+        vb_box.bind("<<ComboboxSelected>>", lambda _e: self._manual_vbmeta())
+        tk.Label(q_top, text="vbmeta:", bg="#f0f0f0", font=("Segoe UI", 9)).pack(side="right", padx=(0, 4))
+
+        tree_frame = tk.Frame(sec2, bd=1, relief="sunken")
+        tree_frame.grid(row=1, column=0, sticky="nsew")
+        tree_frame.rowconfigure(0, weight=1)
+        tree_frame.columnconfigure(0, weight=1)
+
+        cols = ("run", "num", "op", "part", "file", "size", "verify", "status")
+        self.queue_tree = ttk.Treeview(tree_frame, columns=cols, show="headings", selectmode="browse")
+        self.queue_tree.heading("run", text="Run")
+        self.queue_tree.heading("num", text="#")
+        self.queue_tree.heading("op", text="Operation")
+        self.queue_tree.heading("part", text="Partition / Target")
+        self.queue_tree.heading("file", text="Filename / Argument")
+        self.queue_tree.heading("size", text="MiB")
+        self.queue_tree.heading("verify", text="Integrity")
+        self.queue_tree.heading("status", text="Action / Status")
+
+        self.queue_tree.column("run", width=46, anchor="center", stretch=False)
+        self.queue_tree.column("num", width=36, anchor="center", stretch=False)
+        self.queue_tree.column("op", width=78, anchor="w", stretch=False)
+        self.queue_tree.column("part", width=130, anchor="w")
+        self.queue_tree.column("file", width=210, anchor="w")
+        self.queue_tree.column("size", width=57, anchor="e", stretch=False)
+        self.queue_tree.column("verify", width=105, anchor="w", stretch=False)
+        self.queue_tree.column("status", width=150, anchor="w", stretch=False)
+
+        self.queue_tree.tag_configure("ok", foreground="#107c10")
+        self.queue_tree.tag_configure("skip", foreground="#b45309")
+        self.queue_tree.tag_configure("err", foreground="#c50f1f")
+        self.queue_tree.tag_configure("ready", foreground="#111111")
+        self.queue_tree.bind("<ButtonRelease-1>", self._on_tree_click)
+        self.queue_tree.bind("<Button-3>", self._queue_context)
+        x_scroll = ttk.Scrollbar(tree_frame, orient="horizontal", command=self.queue_tree.xview)
+        self.queue_tree.configure(xscrollcommand=x_scroll.set)
+        x_scroll.grid(row=1, column=0, sticky="ew")
+
+        y_scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.queue_tree.yview)
+        self.queue_tree.configure(yscrollcommand=y_scroll.set)
+        self.queue_tree.grid(row=0, column=0, sticky="nsew")
+        y_scroll.grid(row=0, column=1, sticky="ns")
+
+        q_bot = tk.Frame(sec2, bg="#f0f0f0")
+        q_bot.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        tk.Label(q_bot, textvariable=self.queue_summary_var, bg="#f0f0f0", fg="#555555", font=("Segoe UI", 8)).pack(side="left")
+
+        filters = tk.Frame(sec2, bg="#f0f0f0")
+        filters.grid(row=3, column=0, sticky="ew", pady=(4,0))
+        ttk.Label(filters, text="Filter:").pack(side="left")
+        ttk.Entry(filters, textvariable=self.queue_filter_var, width=16).pack(side="left", padx=4)
+        self.queue_filter_var.trace_add("write", lambda *_: self._render_queue_tree())
+        ttk.Button(filters, text="Export Plan", command=self.export_plan).pack(side="right")
+        ttk.Button(filters, text="Verify MD5", command=self._start_background_md5).pack(side="right", padx=3)
+        ttk.Label(q_bot, textvariable=self.checksum_summary_var).pack(side="right")
+        # 3. Bootloader Unlock & Relock
+        sec3 = ttk.LabelFrame(right_col, text="3. Bootloader Unlock & Relock", padding=8)
+        sec3.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        sec3.columnconfigure(1, weight=1)
+
+        r3_top = tk.Frame(sec3, bg="#f0f0f0")
+        r3_top.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+        ttk.Button(r3_top, text="Get Unlock Data", command=self.get_unlock_data).pack(side="left", padx=(0, 4))
+        ttk.Button(r3_top, text="Copy String", command=self.copy_unlock_string).pack(side="left")
+        ttk.Button(r3_top, text="Motorola Unlock Portal...", command=self.open_unlock_portal).pack(side="right")
+
+        data_row = tk.Frame(sec3, bg="#f0f0f0")
+        data_row.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0,4))
+        self.unlock_data_entry = ttk.Entry(data_row, textvariable=self.unlock_display_var, state="readonly", show="*", font=("Consolas", 9))
+        self.unlock_data_entry.pack(side="left", fill="x", expand=True)
+        ttk.Checkbutton(data_row, text="Reveal", variable=self.unlock_reveal_var, command=lambda: self.unlock_data_entry.configure(show="" if self.unlock_reveal_var.get() else "*")).pack(side="right")
+        tk.Label(sec3, text="Unlock Key:", bg="#f0f0f0", font=("Segoe UI", 9)).grid(row=2, column=0, sticky="w", padx=(0, 6), pady=2)
+        ttk.Entry(sec3, textvariable=self.unlock_key_var, show="*", font=("Consolas", 9)).grid(row=2, column=1, sticky="ew", padx=(0, 6), pady=2)
+        ttk.Button(sec3, text="Unlock Bootloader", command=self.unlock_bootloader).grid(row=2, column=2, pady=2)
+
+        r3_bot = tk.Frame(sec3, bg="#f0f0f0")
+        r3_bot.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        tk.Label(r3_bot, text="Relock Command:", bg="#f0f0f0", font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
+        ttk.Combobox(
+            r3_bot,
+            textvariable=self.relock_cmd_var,
+            values=["oem lock", "flashing lock"],
+            width=14,
+            state="readonly",
+            font=("Consolas", 9),
+        ).pack(side="left")
+        ttk.Button(r3_bot, text="Check / Safe Relock...", command=self.safe_relock_bootloader).pack(side="right")
+
+        # 4. Carrier Channel Configuration (ro.carrier)
+        sec4 = ttk.LabelFrame(right_col, text="4. Carrier Channel Configuration (ro.carrier)", padding=8)
+        sec4.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+
+        c_row = tk.Frame(sec4, bg="#f0f0f0")
+        c_row.pack(fill="x")
+        ttk.Combobox(
+            c_row,
+            textvariable=self.carrier_select_var,
+            values=COMMON_CARRIERS,
+            width=12,
+            font=("Consolas", 9),
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(c_row, text="Apply Carrier", command=self.apply_carrier_channel).pack(side="left", padx=(0, 4))
+        ttk.Button(c_row, text="Erase Carrier", command=self.erase_carrier_channel).pack(side="left")
+
+        tk.Label(c_row, textvariable=self.fw_patch_var, bg="#f0f0f0", fg="#005a9e", font=("Segoe UI", 8, "bold")).pack(side="right", padx=(8, 0))
+        tk.Label(c_row, textvariable=self.fw_carrier_var, bg="#f0f0f0", fg="#5b21b6", font=("Segoe UI", 8, "bold")).pack(side="right")
+
+        # 5. Flash Execution Controls
+        sec5 = ttk.LabelFrame(right_col, text="5. Flash Execution Controls", padding=8)
+        sec5.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+
+        f_opts = tk.Frame(sec5, bg="#f0f0f0")
+        f_opts.pack(fill="x", pady=(0, 6))
+        tk.Checkbutton(f_opts, text="Dry-Run Mode (Simulate)", variable=self.dry_run_var, bg="#f0f0f0", font=("Segoe UI", 9)).pack(side="left", padx=(0, 12))
+        tk.Checkbutton(f_opts, text="Enforce MD5 (Live)", state="disabled", variable=self.enforce_md5_var, bg="#f0f0f0", font=("Segoe UI", 9)).pack(side="left")
+        tk.Checkbutton(f_opts, text="Stop on Error (Live)", state="disabled", variable=self.stop_on_error_var, bg="#f0f0f0", font=("Segoe UI", 9)).pack(side="right")
+
+        self.progress_bar = ttk.Progressbar(sec5, mode="determinate", maximum=100)
+        self.progress_bar.pack(fill="x", pady=(0, 6))
+
+        f_btns = tk.Frame(sec5, bg="#f0f0f0")
+        f_btns.pack(fill="x")
+        self.btn_start_flash = tk.Button(
+            f_btns,
+            text="Start Flash Sequence",
+            bg="#0078d7",
+            fg="#ffffff",
+            activebackground="#005a9e",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief="raised",
+            bd=1,
+            pady=4,
+            cursor="hand2",
+            command=self.start_flash_sequence,
+        )
+        self.btn_start_flash.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+        self.btn_abort_flash = ttk.Button(f_btns, text="Abort", state="disabled", command=self.abort_flash_sequence)
+        self.btn_abort_flash.pack(side="right")
+
+        # 6. Output Console
+        sec6 = ttk.LabelFrame(right_col, text="6. Output Console (Auto-saved in .\\Logs\\)", padding=8)
+        sec6.grid(row=3, column=0, sticky="nsew")
+        sec6.rowconfigure(1, weight=1)
+        sec6.columnconfigure(0, weight=1)
+
+        c_top = tk.Frame(sec6, bg="#f0f0f0")
+        c_top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Button(c_top, text="Open Logs Folder", command=self.open_logs_folder).pack(side="left", padx=(0, 4))
+        ttk.Button(c_top, text="Save As...", command=self.save_log_as).pack(side="left")
+        ttk.Button(c_top, text="Erase Modemst 1/2", command=self.erase_modemst_dialog).pack(side="right")
+        ttk.Button(c_top, text="Clear", command=self.clear_console).pack(side="right", padx=(0, 4))
+
+        con_frame = tk.Frame(sec6, bd=1, relief="sunken")
+        con_frame.grid(row=1, column=0, sticky="nsew")
+        con_frame.rowconfigure(0, weight=1)
+        con_frame.columnconfigure(0, weight=1)
+
+        self.console_text = tk.Text(
+            con_frame,
+            bg="#0c0c0c",
+            fg="#e5e7eb",
+            insertbackground="#ffffff",
+            font=("Consolas", 9),
+            wrap="word",
+            state="disabled",
+            height=10,
+        )
+        self.console_text.tag_configure("cmd", foreground="#38bdf8")
+        self.console_text.tag_configure("success", foreground="#4ade80")
+        self.console_text.tag_configure("warn", foreground="#facc15")
+        self.console_text.tag_configure("error", foreground="#f87171")
+        self.console_text.tag_configure("info", foreground="#9ca3af")
+        self.console_text.tag_configure("stdout", foreground="#e5e7eb")
+
+        con_scroll = ttk.Scrollbar(con_frame, orient="vertical", command=self.console_text.yview)
+        self.console_text.configure(yscrollcommand=con_scroll.set)
+        self.console_text.grid(row=0, column=0, sticky="nsew")
+        con_scroll.grid(row=0, column=1, sticky="ns")
+
+        # Bottom Status Bar
+        status_bar = tk.Frame(self.root, bg="#f0f0f0", bd=1, relief="sunken", padx=10, pady=3)
+        status_bar.pack(fill="x", side="bottom")
+        tk.Label(status_bar, textvariable=self.status_bar_var, bg="#f0f0f0", fg="#111111", font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(status_bar, textvariable=self.progress_pct_var, bg="#f0f0f0", fg="#005a9e", font=("Consolas", 9, "bold")).pack(side="right")
+
+    def _make_telemetry_pair(self, parent: tk.Frame, title: str, initial: str, color: str, clickable: bool = False) -> tk.Label:
+        tk.Label(parent, text=title, bg="#ffffff", fg="#555555", font=("Segoe UI", 9)).pack(side="left", padx=(0, 3))
+        val_lbl = tk.Label(
+            parent,
+            text=initial,
+            bg="#ffffff",
+            fg=color,
+            font=("Segoe UI", 9, "bold"),
+            cursor="hand2" if clickable else "",
+        )
+        val_lbl.pack(side="left", padx=(0, 14))
+        if clickable:
+            val_lbl.bind("<Button-1>", lambda _e: self.prompt_set_security_patch())
+        return val_lbl
+
+    def _update_prereq_badges(self) -> None:
+        fb_ok = Path(self.fastboot_bin_var.get()).is_file() or bool(shutil.which(self.fastboot_bin_var.get()))
+        adb_ok = Path(self.adb_path).is_file() or bool(shutil.which(self.adb_path))
+        self.lbl_adb_status.config(text=f"ADB: {'OK' if adb_ok else 'MISSING'} / FB: {'OK' if fb_ok else 'MISSING'}", fg="#107c10" if fb_ok and adb_ok else "#c50f1f")
+
+        drv_ok = False
+        try:
+            inf_dir = Path(os.environ.get("SystemRoot", "C:\\Windows")) / "INF"
+            if inf_dir.exists():
+                for p in inf_dir.glob("oem*.inf"):
+                    try:
+                        txt = p.read_text(encoding="latin-1", errors="ignore").lower()
+                        if "motorola" in txt or "22b8" in txt:
+                            drv_ok = True
+                            break
+                    except OSError:
+                        continue
+        except Exception:
+            pass
+        self.lbl_driver_status.config(
+            text="INSTALLED" if drv_ok else "NOT DETECTED",
+            fg="#107c10" if drv_ok else "#b45309",
+        )
+
+    def _run_subprocess(self, args, log_output: bool = True, timeout: int = 20):
+        cmd = [str(a) for a in args]
+        display = cmd[:-1] + ["[REDACTED]"] if "unlock" in cmd and cmd[-1] != "unlock" else cmd
+        if log_output:
+            self._log(f"> {' '.join(display)}", "cmd")
+        proc = None
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace",
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                    stdin=subprocess.DEVNULL, bufsize=1)
+            lines = queue.Queue()
+            def read_output():
+                try:
+                    for line in proc.stdout:
+                        lines.put(line.rstrip())
+                finally:
+                    lines.put(None)
+            reader = threading.Thread(target=read_output, daemon=True)
+            reader.start()
+            output = []
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                try:
+                    line = lines.get(timeout=min(remaining, .2))
+                except queue.Empty:
+                    continue
+                if line is None:
+                    break
+                output.append(line)
+                if log_output:
+                    self._log(line, "error" if "FAILED" in line else "stdout")
+            rc = proc.wait(timeout=max(.1, deadline - time.monotonic()))
+            combined = "\n".join(output)
+            if rc == 0 and re.search(r"(?im)^\s*(?:FAILED\b|fastboot: error:)", combined):
+                rc = 1
+            return rc, combined
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            msg = "Command timed out; device state may be incomplete." if isinstance(exc, subprocess.TimeoutExpired) else f"Command error: {exc}"
+            if log_output:
+                self._log(msg, "error")
+            return -1, msg
+        finally:
+            if proc is not None and proc.stdout is not None:
+                proc.stdout.close()
+
+    def _request_close(self):
+        if self.is_flashing or self.quick_busy:
+            messagebox.showwarning("Operation in progress", "Wait for the current command to finish. Use Abort to stop between flash steps.", parent=self.root)
+            return
+        self._checksum_cancel.set()
+        self.root.destroy()
+
+    def _schedule_device_poll(self, delay=15000):
+        if self._poll_after_id is not None:
+            self.root.after_cancel(self._poll_after_id)
+        self._poll_after_id = self.root.after(delay, self._poll_device_loop)
+
+    def _poll_device_loop(self) -> None:
+        self._poll_after_id = None
+        if self.is_flashing or self.quick_busy or self.refresh_busy:
+            self._schedule_device_poll(2000)
+            return
+        self._refresh_device_worker(silent=True)
+
+    def _finish_device_refresh(self):
+        self.refresh_busy = False
+        pending, self._pending_read = self._pending_read, None
+        self._schedule_device_poll()
+        if pending is not None:
+            fb, serial, args, callback = pending
+            current_fb = self.fastboot_bin_var.get().strip() or self.fastboot_path
+            if (not self.is_flashing and not self.quick_busy and self.conn_mode == "FASTBOOT"
+                    and self.device_serial == serial and current_fb == fb):
+                self._run_quick_cmd(args, callback)
+            else:
+                self._log("Queued read canceled: Fastboot target changed or is unavailable.", "warn")
+
+    def _refresh_device_worker(self, silent=False):
+        if self.is_flashing or self.quick_busy or self.refresh_busy:
+            if not silent:
+                self._log("Device refresh or another operation is already running.", "info")
+            return
+        if self._poll_after_id is not None:
+            self.root.after_cancel(self._poll_after_id)
+            self._poll_after_id = None
+        self.refresh_busy = True
+        fb = self.fastboot_bin_var.get().strip() or self.fastboot_path
+        if not silent:
+            self._log("Refreshing device information...", "info")
+        def run():
+            try:
+                self._refresh_device_impl(fb, silent)
+            except Exception as exc:
+                self._log(f"Device detection failed: {exc}", "error")
+                self.root.after(0, self._set_offline)
+            finally:
+                self.root.after(0, self._finish_device_refresh)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _set_offline(self):
+        # Display last known information during a requested reboot, never authorize commands.
+        reconnect = getattr(self, "_reconnect", None)
+        if reconnect and time.monotonic() < reconnect[1]:
+            self.conn_mode = "RECONNECTING"
+            self._refresh_device_labels()
+            return
+        self._reconnect = None
+        self._clear_unlock_data()
+        self.device_ril = {}
+        self.conn_mode = "OFFLINE"
+        self.device_serial = self.device_codename = self.device_slot = self.device_carrier = self.device_cid = "N/A"
+        self.device_sec_patch = "Click to Set"
+        self.device_patch_source = "unknown"
+        self.device_bl_state = "UNKNOWN"
+        self.last_logged_device_key = None
+        self.last_device_props = {}
+        self._refresh_device_labels()
+
+    def _refresh_device_impl(self, fb, silent: bool = False) -> None:
+        adb = self.adb_path
+
+        rc, out = self._run_subprocess([fb, "devices"], log_output=not silent, timeout=5)
+        serials = fastboot_serials(out) if rc == 0 else []
+        if len(serials) > 1:
+            self._log("Multiple Fastboot devices detected. Disconnect all but one.", "warn")
+            self.root.after(0, self._cancel_reconnect)
+            return
+        fb_serial = serials[0] if serials else None
+
+        if fb_serial:
+            all_rc, all_out = self._run_subprocess([fb, "-s", fb_serial, "getvar", "all"], log_output=not silent, timeout=8)
+            props = normalized_props(all_out) if all_rc == 0 else {}
+
+            # Query Motorola-specific hardware/build variables if standard getvar all omitted security_patch
+            extra_lines = []
+            ril = {}
+            for extra_cmd in (
+                ["getvar", "product"],
+                ["getvar", "ro.build.version.security_patch"],
+                ["getvar", "ro.build.fingerprint"],
+                ["getvar", "ro.build.version.incremental"],
+                ["oem", "hw"],
+                ["oem", "read_sv"],
+                ["getvar", "partition-size:super"],
+            ):
+                x_rc, x_out = self._run_subprocess([fb, "-s", fb_serial] + extra_cmd, log_output=False, timeout=5)
+                if x_rc == 0 and x_out:
+                    extra_lines.append(x_out)
+                    if extra_cmd == ["oem", "read_sv"]:
+                        ril = parse_ril(x_out)
+                    if extra_cmd == ["getvar", "partition-size:super"]:
+                        match = re.search(r"partition-size:super:\s*(0x[0-9a-fA-F]+)", x_out)
+                        if match:
+                            props["super-size"] = match[1]
+                    for k, v in normalized_props(x_out).items():
+                        if not props.get(k) or props[k].lower() in ("unknown", "none", "n/a"):
+                            props[k] = v
+
+            codename = props.get("product", "N/A")
+            slot = props.get("current-slot", "N/A")
+            if slot and slot != "N/A" and not slot.startswith("_"):
+                slot = f"_{slot}"
+            carrier = props.get("ro.carrier", "N/A")
+            cid = props.get("cid", "N/A")
+
+            bl_state = bootloader_state(props)
+
+            combined_blob = f"{all_out}\n" + "\n".join(extra_lines)
+            sec_patch = direct_patch(props)
+            patch_source = "device" if sec_patch else "unknown"
+            if not sec_patch:
+                sec_patch = self.device_patch_cache.get(fb_serial, "")
+                patch_source = "adb-cache" if sec_patch else "unknown"
+            if not sec_patch:
+                m_tag = re.search(r"(?:^|[^A-Za-z0-9])((?:A1[5-9]\d[A-Z]{2,4}|[A-Z]\d?[A-Z]{2,3}\d{2})\.\d+(?:-\d+)*)(?:[^A-Za-z0-9]|$)", combined_blob)
+                if m_tag and (est := estimate_moto_build_date(m_tag.group(1))):
+                    sec_patch = f"{est} (estimate: {m_tag.group(1)})"
+                    patch_source = "estimate"
+            sec_patch = sec_patch or "Click to Set"
+
+            device_key = f"FASTBOOT:{fb_serial}:{codename}:{carrier}:{bl_state}"
+            changed = device_key != self.last_logged_device_key
+            self.last_logged_device_key = device_key
+
+            def _apply_fb():
+                self._device_arrived(fb_serial)
+                self.last_device_props = props
+                self.device_ril = ril
+                if self._manual_patch and self._manual_patch[0] == fb_serial and patch_source in ("unknown", "estimate"):
+                    shown_patch, shown_source = self._manual_patch[1], "manual"
+                else:
+                    shown_patch, shown_source = sec_patch, patch_source
+                self.conn_mode = "FASTBOOT"
+                self.device_serial = fb_serial
+                self.device_codename = codename
+                self.device_slot = slot
+                self.device_carrier = carrier
+                self.device_cid = cid
+                self.device_sec_patch = shown_patch
+                self.device_patch_source = shown_source
+                self.device_bl_state = bl_state
+                self._refresh_device_labels()
+                if changed:
+                    self._log(f"Detected Fastboot device: {fb_serial} ({codename})", "success")
+                self._evaluate_auto_arb()
+
+            self.root.after(0, _apply_fb)
+            return
+
+        # Check ADB if no Fastboot device
+        rc_adb, out_adb = self._run_subprocess([adb, "devices"], log_output=not silent, timeout=5)
+        adb_serial = None
+        if rc_adb == 0 and out_adb:
+            for line in out_adb.splitlines()[1:]:
+                parts = line.strip().split()
+                if len(parts) >= 2 and parts[1] == "device":
+                    adb_serial = parts[0]
+                    break
+
+        if adb_serial:
+            _, prod = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "ro.product.device"], log_output=False, timeout=5)
+            _, car = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "ro.carrier"], log_output=False, timeout=5)
+            patch_rc, patch = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "ro.build.version.security_patch"], log_output=False, timeout=5)
+            _, slot = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "ro.boot.slot_suffix"], log_output=False, timeout=5)
+            _, flash_locked = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "ro.boot.flash.locked"], log_output=False, timeout=5)
+
+            direct = direct_patch({"security-patch": patch.strip()}) if patch_rc == 0 else ""
+            patch_clean = direct or self.device_patch_cache.get(adb_serial, "Click to Set")
+            if direct:
+                self.device_patch_cache[adb_serial] = direct
+                self._save_patch_cache()
+            bl_state = "UNLOCKED" if flash_locked.strip() == "0" else ("LOCKED" if flash_locked.strip() == "1" else "UNKNOWN")
+
+            device_key = f"ADB:{adb_serial}:{prod.strip()}"
+            changed = device_key != self.last_logged_device_key
+            self.last_logged_device_key = device_key
+
+            def _apply_adb():
+                self._device_arrived(adb_serial)
+                self.last_device_props = {}
+                self.device_ril = {}
+                self.conn_mode = "ADB"
+                self.device_serial = adb_serial
+                self.device_codename = prod.strip() or "N/A"
+                self.device_slot = slot.strip() or "N/A"
+                self.device_carrier = car.strip() or "N/A"
+                self.device_cid = "N/A"
+                self.device_sec_patch = patch_clean
+                self.device_patch_source = "device" if direct else ("adb-cache" if parse_security_patch_tuple(patch_clean) else "unknown")
+                self.device_bl_state = bl_state
+                self._refresh_device_labels()
+                if changed:
+                    self._log(f"Connected ADB device: {adb_serial} ({self.device_codename})", "success")
+                self._evaluate_auto_arb()
+
+            self.root.after(0, _apply_adb)
+            return
+
+        self.root.after(0, self._set_offline)
+
+    def _refresh_device_labels(self) -> None:
+        conn_color = "#0078d7" if self.conn_mode == "FASTBOOT" else ("#107c10" if self.conn_mode == "ADB" else "#c50f1f")
+        self.lbl_conn.config(text=self.conn_mode, fg=conn_color)
+        self.lbl_serial.config(text=self.device_serial)
+        self.lbl_codename.config(text=self.device_codename)
+        self.lbl_slot.config(text=self.device_slot)
+        self.lbl_carrier.config(text=self.device_carrier)
+        self.lbl_cid.config(text=self.device_cid)
+        self.lbl_sec_patch.config(text=self.device_sec_patch)
+        props = self.last_device_props
+        fp = props.get("ro.build.fingerprint", "").split("/")
+        self.lbl_model.config(text=props.get("sku", "N/A"))
+        self.lbl_variant.config(text=fp[1] if len(fp)>1 else "N/A")
+        self.lbl_android.config(text=fp[2].split(":",1)[-1] if len(fp)>2 else "N/A")
+        self.lbl_ril.config(text=" / ".join(str(self.device_ril.get(i,"?")) for i in (0,2)))
+        try:
+            super_label = f"{int(props.get('super-size',''),16)/2**30:g} GiB"
+        except ValueError:
+            super_label = "Unknown"
+        self.lbl_super.config(text=super_label)
+        mv = props.get("battery-voltage", "")
+        self.lbl_battery.config(text=mv+" mV" if mv.isdecimal() else "Unknown", fg="#b45309" if mv.isdecimal() and int(mv)<3600 else "#111111")
+        bl_color = "#107c10" if self.device_bl_state == "UNLOCKED" else "#c50f1f" if self.device_bl_state == "LOCKED" else "#b45309"
+        self.lbl_bl.config(text=self.device_bl_state, fg=bl_color)
+
+    def prompt_set_security_patch(self) -> None:
+        if self.is_flashing or self.quick_busy or self.refresh_busy:
+            return
+        props = getattr(self, "last_device_props", {})
+        bl_hint = props.get("version-bootloader", "")
+        fp_hint = props.get("ro.build.fingerprint", "")
+        hint_lines = []
+        if bl_hint:
+            hint_lines.append(f"Bootloader: {bl_hint}")
+        if fp_hint:
+            hint_lines.append(f"Fingerprint: {fp_hint}")
+        hint_block = (
+            "\n\nNote: Fastboot mode does not expose Android's security_patch string directly unless cached from ADB.\n"
+            + "\n".join(hint_lines)
+            if hint_lines
+            else "\n\nTip: Connect in Android (ADB) once to auto-read & cache it, or type your date / Moto Build Tag."
+        )
+
+        val = simpledialog.askstring(
+            "Device Security Patch",
+            "Enter current device Security Patch date (YYYY-MM-DD) or Moto Build Tag (e.g. W3WW36.65-64-4):" + hint_block,
+            initialvalue="" if self.device_sec_patch in ("N/A", "Click to Set") else self.device_sec_patch,
+            parent=self.root,
+        )
+        if val and val.strip():
+            cleaned = val.strip()
+            est = estimate_moto_build_date(cleaned)
+            if est and not parse_security_patch_tuple(cleaned):
+                cleaned = f"{est} ({cleaned})"
+            if not parse_security_patch_tuple(cleaned):
+                messagebox.showerror("Invalid date", "Enter a valid date or recognized build tag.", parent=self.root)
+                return
+            self.device_sec_patch = cleaned + " (manual)"
+            self.device_patch_source = "manual"
+            self._manual_patch = (self.device_serial, self.device_sec_patch)
+            self._refresh_device_labels()
+            self._log(f"Device security patch set to: {cleaned}", "info")
+            self._evaluate_auto_arb()
+
+    def browse_fastboot_binary(self) -> None:
+        if self.is_flashing or self.quick_busy or self.refresh_busy:
+            return
+        chosen = filedialog.askopenfilename(
+            title="Select fastboot.exe",
+            filetypes=[("Executable", "*.exe"), ("All Files", "*.*")],
+        )
+        if chosen:
+            self.fastboot_bin_var.set(chosen)
+            self._set_offline()
+            self._update_prereq_badges()
+            self._refresh_device_worker()
+
+    def browse_firmware_folder(self) -> None:
+        if self.is_flashing or self.quick_busy:
+            return
+        folder = filedialog.askdirectory(title="Select Extracted Motorola Stock Firmware Folder")
+        if not folder:
+            return
+        self.fw_folder_var.set(folder)
+        self._reload_selected_xml_profile()
+
+    def _reload_selected_xml_profile(self) -> None:
+        if self.is_flashing or self.quick_busy:
+            return
+        folder_str = self.fw_folder_var.get().strip()
+        if not folder_str:
+            return
+        folder = Path(folder_str)
+        target_xml = folder / self.xml_profile_var.get()
+        if not target_xml.is_file():
+            self._cancel_checksums()
+            self.loaded_xml = None
+            self.steps = []
+            self.raw_steps = []
+            self.fw_model = ""
+            self.fw_patch_source = "unknown"
+            self.fw_patch_var.set("FW Patch: Unknown")
+            self._render_queue_tree()
+            self._log(f"Selected profile {target_xml.name} is missing; no fallback to a wipe profile.", "error")
+            return
+        self.load_xml_file(target_xml)
+
+    def load_custom_xml_dialog(self) -> None:
+        if self.is_flashing or self.quick_busy:
+            return
+        chosen = filedialog.askopenfilename(
+            title="Select Motorola flashfile.xml / servicefile.xml",
+            filetypes=[("XML Files", "*.xml"), ("All Files", "*.*")],
+        )
+        if chosen:
+            p = Path(chosen)
+            self.fw_folder_var.set(str(p.parent))
+            self.load_xml_file(p)
+
+    def _detect_firmware_security_patch(self, fw_dir: Path, raw_xml_text: str) -> str:
+        self.fw_patch_source = "unknown"
+        root = ET.fromstring(raw_xml_text)
+        values = []
+        for elem in root.iter():
+            if elem.tag.lower() in ("security_patch", "security-patch", "securitypatch", "ro.build.version.security_patch"):
+                values.append(elem.text or elem.get("value", "") or elem.get("date", ""))
+            for key, value in elem.attrib.items():
+                if key.lower() in ("security_patch", "security-patch", "securitypatch", "ro.build.version.security_patch"):
+                    values.append(value)
+        dates = {v.strip() for v in values if direct_patch({"security-patch": v.strip()})}
+        avb_dates = set()
+        for name in ("vbmeta.img", "vbmeta_system.img"):
+            # Only use files named in this manifest, not unrelated files in the folder.
+            if any(e.get("operation", "").lower() == "flash" and e.get("filename") == name for e in root.findall(".//step")):
+                try:
+                    avb_dates.update(avb_system_patches(safe_image_path(fw_dir, name)))
+                except ValueError:
+                    pass
+        combined = dates | avb_dates
+        if len(combined) > 1:
+            return "Unknown (conflicting firmware patch metadata)"
+        if len(combined) == 1:
+            self.fw_patch_source = "explicit XML" if dates else "AVB system property"
+            return combined.pop()
+        for name in ("boot.img", "init_boot.img", "recovery.img"):
+            if decoded := decode_android_boot_image_patch(fw_dir / name):
+                self.fw_patch_source = "boot month"
+                return f"{decoded} (boot month hint)"
+        for source in (fw_dir.name, raw_xml_text[:3000]):
+            m = re.search(r"(?:^|[^A-Za-z0-9])((?:A1[5-9]\d[A-Z]{2,4}|[A-Z]\d?[A-Z]{2,3}\d{2})\.\d+(?:-\d+)*)(?:[^A-Za-z0-9]|$)", source)
+            if m and (est := estimate_moto_build_date(m[1])):
+                self.fw_patch_source = "estimate"
+                return f"{est} (estimate: {m[1]})"
+        return "Unknown"
+
+    def load_xml_file(self, xml_path: Path) -> None:
+        if self.is_flashing or self.quick_busy:
+            return
+        self._cancel_checksums()
+        self._manual_profile = False
+        self.loaded_xml = None
+        self._auto_arb_key = None
+        self.steps = []
+        self.raw_steps = []
+        self.fw_model = ""
+        self.fw_patch_source = "unknown"
+        self.fw_patch_var.set("FW Patch: Unknown")
+        self._render_queue_tree()
+        try:
+            if xml_path.stat().st_size > 2 * 1024 * 1024:
+                raise ValueError("XML manifest exceeds 2 MiB")
+            raw_text = xml_path.read_text(encoding="utf-8-sig")
+            if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", raw_text, re.I):
+                raise ValueError("DTD/entity declarations are not supported")
+            tree = ET.fromstring(raw_text)
+        except Exception as exc:
+            self._log(f"Failed to parse XML {xml_path.name}: {exc}", "error")
+            return
+
+        fw_dir = xml_path.parent.resolve()
+        self.loaded_xml = xml_path.resolve()
+        if xml_path.name.lower() in ("flashfile.xml", "servicefile.xml"):
+            self.xml_profile_var.set(xml_path.name.lower())
+        self.loaded_xml_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
+        models = {e.get("model", "").strip() for e in tree.findall(".//phone_model")} - {""}
+        self.fw_model = next(iter(models)) if len(models) == 1 else ""
+        self.fw_folder_var.set(str(fw_dir))
+        self._log(f"Manifest product: {self.fw_model or 'Unknown'}", "info")
+        # Auto-detect firmware carrier from folder/XML (underscore-safe so _TELEU_ matches)
+        detected_car = infer_carrier(fw_dir, raw_text)
+        self.fw_carrier_var.set(f"FW Carrier: {detected_car or 'Unknown'}")
+        self.carrier_select_var.set(detected_car)
+        if detected_car:
+            self._log(f"Firmware carrier candidate: {detected_car} (manifest/folder hint)", "info")
+        else:
+            self._log("Firmware carrier unknown or ambiguous; no default selected.", "warn")
+
+        fw_patch = self._detect_firmware_security_patch(fw_dir, raw_text)
+        self.fw_patch_var.set(f"FW Patch: {fw_patch}")
+
+        parsed = []
+        for idx, elem in enumerate(tree.findall(".//step"), start=1):
+            op = (elem.attrib.get("operation") or "").strip().lower()
+            part = (elem.attrib.get("partition") or "").strip()
+            fname = (elem.attrib.get("filename") or "").strip()
+            var = (elem.attrib.get("var") or "").strip()
+            md5_expected = (elem.attrib.get("MD5") or elem.attrib.get("md5") or "").strip().lower()
+            parsed.append(
+                {
+                    "num": idx,
+                    "operation": op,
+                    "partition": part,
+                    "filename": fname,
+                    "var": var,
+                    "md5": md5_expected,
+                    "enabled": True,
+                    "selected": True,
+                    "status": "Ready",
+                }
+            )
+
+        self.raw_steps = parsed
+        self.steps = [dict(s) for s in parsed]
+        self._evaluate_auto_arb()
+        self._recompute_step_states()
+        self._log(f"Loaded {len(self.steps)} steps from {xml_path.name}.", "success")
+        self._start_background_md5()
+
+    def _evaluate_auto_arb(self) -> None:
+        if self.is_flashing or not self.steps or getattr(self,"_manual_profile",False) or self.device_serial in ("", "N/A"):
+            return
+        fw_patch = self.fw_patch_var.get().replace("FW Patch:", "").strip()
+        d, f = parse_security_patch_tuple(self.device_sec_patch), parse_security_patch_tuple(fw_patch)
+        fw_carrier = self.fw_carrier_var.get().split(":",1)[-1].strip().lower() if hasattr(self,"fw_carrier_var") else "unknown"
+        device_carrier = getattr(self,"device_carrier", "N/A").lower()
+        cross = fw_carrier not in ("", "unknown") and device_carrier not in ("", "n/a", "unknown") and fw_carrier != device_carrier
+        key = (self.loaded_xml, self.device_serial, d, f, cross)
+        if getattr(self, "_auto_arb_key", None) == key:
+            return  # Do not overwrite manual choices on every polling cycle.
+        self._auto_arb_key = key
+        if d and f and f < d:
+            self.arb_safe_var.set(True)
+            self.vbmeta_mode_var.set("disable_verity")
+            self._log("Older patch indicated: legacy GPT/BL skip and modified vbmeta selected. Experimental only; not anti-brick protection.", "warn")
+        elif cross:
+            self.arb_safe_var.set(True)
+            self.vbmeta_mode_var.set("normal")
+            self._log("Cross-region firmware detected: legacy skip selected for review only; compatibility unverified.", "warn")
+        elif d and f:
+            self.arb_safe_var.set(False)
+            self.vbmeta_mode_var.set("normal")
+        else:
+            self.arb_safe_var.set(True)
+            self.vbmeta_mode_var.set("normal")
+            self._log("Patch unknown: legacy skip selected for review; no automatic verification change.", "warn")
+        self._recompute_step_states()
+
+    def _on_arb_toggle(self) -> None:
+        if self.is_flashing:
+            return
+        self._manual_profile = True
+        if not self.arb_safe_var.get():
+            self.vbmeta_mode_var.set("normal")
+        self._recompute_step_states()
+        self._log("Legacy Safe Skip enabled: experimental partial flash; no compatibility guarantee." if self.arb_safe_var.get() else "Legacy Safe Skip disabled: critical images are no longer excluded by this mode.", "warn")
+
+    def _recompute_step_states(self) -> None:
+        if self.is_flashing:
+            return
+        folder = self.loaded_xml.parent if self.loaded_xml else Path(self.fw_folder_var.get() or ".")
+        service = self.loaded_xml is not None and "servicefile" in self.loaded_xml.name.lower()
+        vb = self.vbmeta_mode_var.get()
+        legacy = self.arb_safe_var.get()
+        for step in self.steps:
+            part = step["partition"].lower()
+            reason = legacy_skip_reason(step, vb, service) if legacy else ""
+            if not reason and service and step["operation"] == "erase" and part in DATA_ERASE:
+                reason = "Skipped (Keep Data)"
+            if not reason and is_vbmeta_step(step) and vb == "skip":
+                reason = "Skipped (vbmeta)"
+            if not reason:
+                try:
+                    step_args(step, folder, vb)
+                except ValueError as exc:
+                    reason = str(exc)
+            step["blocked"] = bool(reason)
+            step["enabled"] = not reason and step.get("selected", True)
+            status = reason or ("Skipped (manual)" if not step["enabled"] else "Ready")
+            if step["enabled"] and ((step["operation"] == "erase" and part in STOCK_CONFIG_ERASE) or (step["operation"] == "oem" and step["var"] in STOCK_CONFIG_OEM)):
+                status = "Ready (stock cleanup)"
+            if step["enabled"] and is_vbmeta_step(step) and vb == "disable_verity":
+                status += " (modified vbmeta)"
+            step["status"] = status
+        self._render_queue_tree()
+
+    def _render_queue_tree(self) -> None:
+        view = self.queue_tree.yview()
+        xview = self.queue_tree.xview()
+        selection = self.queue_tree.selection()
+        for item in self.queue_tree.get_children():
+            self.queue_tree.delete(item)
+
+        enabled_count = 0
+        for idx, s in enumerate(self.steps):
+            if s["enabled"]:
+                enabled_count += 1
+            marker = "[X]" if s["enabled"] else "[ ]"
+            target = s["partition"] if s["partition"] else "-"
+            arg = s["filename"] if s["filename"] else (s["var"] if s["var"] else "-")
+            query = self.queue_filter_var.get().strip().casefold()
+            if query and query not in f"{target} {arg} {s['operation']}".casefold():
+                continue
+            st = s["status"]
+            integrity, size = self._checksum_results.get(idx, ("Pending" if s["operation"] == "flash" else "—", None))
+            tag = "ok" if ("OK" in st or st == "OKAY") else ("skip" if "Skip" in st else ("err" if ("Missing" in st or "FAIL" in st) else "ready"))
+            if "FAILED" in integrity or "INVALID" in integrity or "Missing" in integrity:
+                tag = "err"
+            elif integrity == "MD5 OK" and tag == "ready":
+                tag = "ok"
+            self.queue_tree.insert("", "end", iid=str(idx), values=(marker, s["num"], s["operation"], target, arg, f"{size/2**20:.1f}" if size is not None else "—", integrity, st), tags=(tag,))
+        self.queue_tree.selection_set([i for i in selection if self.queue_tree.exists(i)])
+        if view: self.queue_tree.yview_moveto(view[0])
+        if xview: self.queue_tree.xview_moveto(xview[0])
+
+        self.queue_summary_var.set(f"{enabled_count} of {len(self.steps)} steps enabled")
+
+    def _on_tree_click(self, event) -> None:
+        if self.is_flashing:
+            return
+        row_id = self.queue_tree.identify_row(event.y)
+        if row_id and self.queue_tree.identify_column(event.x) == "#1":
+            step = self.steps[int(row_id)]
+            if not step.get("blocked"):
+                step["selected"] = not step["enabled"]
+                self._recompute_step_states()
+
+    def _toggle_all_steps(self, enable: bool) -> None:
+        if self.is_flashing:
+            return
+        for step in self.steps:
+            step["selected"] = enable
+        self._recompute_step_states()
+
+    def _manual_vbmeta(self):
+        self._manual_profile = True
+        self._recompute_step_states()
+
+    def _clear_unlock_data(self):
+        self.unlock_data_clean = ""
+        self.unlock_display_var.set("")
+        self.unlock_key_var.set("")
+        self.unlock_reveal_var.set(False)
+        self.unlock_data_entry.configure(show="*")
+
+    def _device_arrived(self, serial):
+        if serial != self.device_serial:
+            self._clear_unlock_data()
+            self._manual_patch = None
+            self._manual_profile = False
+        self._reconnect = None
+
+    def _cancel_reconnect(self):
+        self._reconnect = None
+        self._set_offline()
+
+    def _cancel_checksums(self):
+        self._checksum_cancel.set()
+        self._checksum_generation += 1
+        self._checksum_results = {}
+        self._checksum_busy = False
+        self.checksum_summary_var.set("MD5: no firmware")
+
+    def _start_background_md5(self):
+        if self.is_flashing or not self.loaded_xml:
+            return
+        self._cancel_checksums()
+        token = self._checksum_generation
+        cancel = self._checksum_cancel = threading.Event()
+        folder = self.loaded_xml.parent
+        jobs = [(i, s["filename"], s["md5"]) for i,s in enumerate(self.steps) if s["operation"] == "flash"]
+        self._checksum_busy = bool(jobs)
+        self.checksum_summary_var.set(f"MD5: 0/{len(jobs)} checked")
+        self._render_queue_tree()
+        def update(i, status, size):
+            if token != self._checksum_generation or cancel.is_set(): return
+            self._checksum_results[i] = (status,size)
+            done = len(self._checksum_results)
+            ok = sum(v[0] == "MD5 OK" for v in self._checksum_results.values())
+            self.checksum_summary_var.set(f"MD5: {ok}/{len(jobs)} OK ({done} checked)")
+            self._render_queue_tree()
+            if done == len(jobs):
+                self._checksum_busy = False
+                self._log(f"Background MD5: {ok}/{len(jobs)} image steps passed. Preview only; live flash rechecks files.", "success" if ok == len(jobs) else "warn")
+        def work():
+            cache = {}
+            for i,name,expected in jobs:
+                if cancel.is_set(): return
+                try:
+                    path = safe_image_path(folder,name)
+                    key = (path, expected)
+                    if key not in cache:
+                        before = path.stat()
+                        status = image_checksum(path,expected,cancel)
+                        after = path.stat()
+                        if (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns): status="MD5 FAILED (changed)"
+                        cache[key] = (status,after.st_size)
+                    status,size = cache[key]
+                except (ValueError,OSError):
+                    status,size = "Missing/unsafe file",None
+                if cancel.is_set(): return
+                try: self.root.after(0, lambda i=i,status=status,size=size: update(i,status,size))
+                except (RuntimeError,tk.TclError): return
+        threading.Thread(target=work,daemon=True).start()
+
+    def _queue_context(self,event):
+        row = self.queue_tree.identify_row(event.y)
+        if not row: return
+        self.queue_tree.selection_set(row)
+        menu = tk.Menu(self.root,tearoff=False)
+        def toggle():
+            if not self.is_flashing and not self.steps[int(row)].get("blocked"):
+                self.steps[int(row)]["selected"] = not self.steps[int(row)]["enabled"]
+                self._recompute_step_states()
+        menu.add_command(label="Toggle selected step",command=toggle)
+        menu.add_command(label="Export full plan",command=self.export_plan)
+        menu.tk_popup(event.x_root,event.y_root)
+
+    def export_plan(self):
+        if not self.loaded_xml: return
+        dest = filedialog.asksaveasfilename(title="Export preview plan (not executable)",defaultextension=".txt",filetypes=[("Text files","*.txt")])
+        if not dest: return
+        rows = ["MotoFlasher preview only - not a validated flash script", f"Manifest: {self.loaded_xml.name}", f"Variant: {self.fw_model}; vbmeta: {self.vbmeta_mode_var.get()}", "# | enabled | operation | partition | image | integrity | status"]
+        for i,step in enumerate(self.steps):
+            rows.append(" | ".join(str(x) for x in (step["num"], step["enabled"],step["operation"],step["partition"],step["filename"],self._checksum_results.get(i,("Unknown",None))[0],step["status"])))
+        try: Path(dest).write_text("\n".join(rows)+"\n",encoding="utf-8")
+        except OSError as exc: self._log(f"Plan export failed: {exc}","error")
+
+    def _quick_target(self):
+        if self.is_flashing or self.quick_busy:
+            messagebox.showwarning("Operation in progress", "Another device operation is running. Wait for it to finish.", parent=self.root)
+            return None
+        if self.refresh_busy:
+            messagebox.showinfo("Refreshing device", "Device detection is running. Retry this action when refresh finishes. No command was sent.", parent=self.root)
+            return None
+        if self.conn_mode != "FASTBOOT" or self.device_serial in ("", "N/A"):
+            messagebox.showwarning("No single Fastboot device", "Connect exactly one device in Fastboot mode and click Refresh Device. Check the console or run fastboot devices in CMD.", parent=self.root)
+            return None
+        return (self.fastboot_bin_var.get().strip() or self.fastboot_path, self.device_serial)
+
+    def _target_present(self, fb, serial):
+        rc, out = self._run_subprocess([fb, "devices"], log_output=False, timeout=5)
+        return rc == 0 and fastboot_serials(out) == [serial]
+
+    def _run_quick_cmd(self, fb_args, on_result=None) -> None:
+        # Only explicitly read-only commands may wait for a running refresh.
+        # Never defer a write, reboot, unlock, or erase behind the user's back.
+        if (self.refresh_busy and not self.is_flashing and not self.quick_busy
+                and tuple(fb_args) in {("getvar", "all"), ("oem", "hw"), ("oem", "get_unlock_data"), ("oem", "read_sv")}
+                and self.conn_mode == "FASTBOOT" and self.device_serial not in ("", "N/A")):
+            if self._pending_read is None:
+                fb = self.fastboot_bin_var.get().strip() or self.fastboot_path
+                self._pending_read = (fb, self.device_serial, list(fb_args), on_result)
+                self._log("Read request queued; waiting for device refresh to finish.", "info")
+            else:
+                self._log("A read request is already queued. Wait for it to finish.", "info")
+            return
+        target = self._quick_target()
+        if not target:
+            return
+        fb, serial = target
+        self.quick_busy = True
+        reboot = fb_args in (["reboot-bootloader"], ["reboot", "fastboot"], ["reboot", "bootloader"], ["reboot"])
+        if reboot:
+            self._reconnect = (serial, time.monotonic() + 45)
+            self.conn_mode = "RECONNECTING"
+            self._refresh_device_labels()
+        def worker():
+            try:
+                if not self._target_present(fb, serial):
+                    self._log("Fastboot target changed or multiple devices detected. Command canceled.", "error")
+                    return
+                sensitive = fb_args[:2] in (["oem", "get_unlock_data"], ["oem", "unlock"])
+                rc, out = self._run_subprocess([fb, "-s", serial] + list(fb_args), log_output=not sensitive, timeout=30)
+                if sensitive:
+                    self._log(f"Bootloader command returned {rc}; sensitive output withheld.", "info" if rc == 0 else "error")
+                if reboot and rc != 0:
+                    self.root.after(0, self._cancel_reconnect)
+                if on_result:
+                    self.root.after(0, lambda: on_result(rc, out))
+            finally:
+                self.root.after(0, self._finish_quick_command)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_quick_command(self):
+        self.quick_busy = False
+        self._schedule_device_poll(1000)
+
+    def get_unlock_data(self) -> None:
+        self._clear_unlock_data()
+        def result(rc, out):
+            if rc == 0:
+                chunks = re.findall(r"(?m)^\(bootloader\)\s*([0-9A-Fa-f#]+)\s*$", out)
+                self.unlock_data_clean = "".join(chunks)
+                self.unlock_display_var.set(self.unlock_data_clean)
+                self._log("Unlock data ready to copy." if chunks else "Could not parse unlock data.", "info")
+        self._run_quick_cmd(["oem", "get_unlock_data"], result)
+
+    def copy_unlock_string(self) -> None:
+        if not self.unlock_data_clean:
+            messagebox.showinfo("No Unlock Data", "Click 'Get Unlock Data' in Fastboot mode first.", parent=self.root)
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.unlock_data_clean)
+        self._log("Copied 1-line bootloader unlock string to clipboard.", "info")
+
+    def open_unlock_portal(self) -> None:
+        webbrowser.open("https://en-us.support.motorola.com/app/standalone/bootloader/unlock-your-device-a")
+
+    def unlock_bootloader(self) -> None:
+        key = self.unlock_key_var.get().strip()
+        if not re.fullmatch(r"[A-Za-z0-9]{20}", key):
+            messagebox.showwarning("Unlock Key Required", "Paste your 20-character Motorola Unlock Key first.", parent=self.root)
+            return
+        if not messagebox.askyesno(
+            "Confirm Bootloader Unlock",
+            "Unlocking the bootloader will WIPE ALL USER DATA on the phone.\n\n"
+            "After sending the command, use the Volume keys on your phone to select 'UNLOCK THE BOOTLOADER' and press Power.\n\nProceed?",
+            parent=self.root,
+        ):
+            return
+        self._run_quick_cmd(["oem", "unlock", key])
+
+    def safe_relock_bootloader(self) -> None:
+        messagebox.showwarning("Relock blocked", "This release cannot verify installed firmware signatures, hardware SKU/CID and rollback state. Automatic relocking is disabled to reduce bricking risk. Use the manufacturer-supported process only after verifying stock firmware.", parent=self.root)
+
+    def apply_carrier_channel(self) -> None:
+        channel = self.carrier_select_var.get().strip()
+        if not TOKEN.fullmatch(channel):
+            return
+        if messagebox.askyesno("Confirm carrier change", "Changing carrier configuration may affect network service. Proceed?", parent=self.root):
+            self._run_quick_cmd(["oem", "config", "carrier", channel])
+
+    def erase_carrier_channel(self) -> None:
+        if messagebox.askyesno("Confirm carrier erase", "This may affect network service. Proceed?", parent=self.root):
+            self._run_quick_cmd(["erase", "carrier"])
+
+    def erase_modemst_dialog(self) -> None:
+        messagebox.showwarning("Modem NV erase blocked", "Erasing modem NV partitions can permanently affect network operation. This release does not perform this operation automatically.", parent=self.root)
+
+    def start_flash_sequence(self) -> None:
+        if self.is_flashing or self.quick_busy:
+            return
+        is_dry = self.dry_run_var.get()
+        if self._checksum_busy:
+            messagebox.showinfo("Integrity verification running", "Wait for background MD5 verification to finish before starting.", parent=self.root)
+            return
+        if not self.loaded_xml:
+            messagebox.showerror("No manifest", "Load a firmware XML first.", parent=self.root)
+            return
+        self._recompute_step_states()
+        active = [dict(s) for s in self.steps if s["enabled"]]
+        if not active:
+            messagebox.showinfo("No Steps Enabled", "No valid enabled steps are available.", parent=self.root)
+            return
+        folder = self.loaded_xml.parent
+        fb = self.fastboot_bin_var.get().strip() or self.fastboot_path
+        serial = self.device_serial if self.conn_mode == "FASTBOOT" else ""
+        vb = self.vbmeta_mode_var.get()
+        legacy = self.arb_safe_var.get()
+        service = "servicefile" in self.loaded_xml.name.lower()
+        try:
+            if hashlib.sha256(self.loaded_xml.read_text(encoding="utf-8-sig").encode("utf-8")).hexdigest() != self.loaded_xml_hash:
+                raise ValueError("XML changed after loading. Reload it before proceeding.")
+            for step in self.steps:
+                if step["enabled"] or (not is_dry and not (legacy and legacy_skip_reason(step, vb, service))):
+                    step_args(step, folder, vb)
+            if not is_dry:
+                if self.refresh_busy or not serial or serial == "N/A":
+                    raise ValueError("Wait for Fastboot detection to finish with exactly one connected device.")
+                if legacy:
+                    if self.device_bl_state != "UNLOCKED":
+                        raise ValueError("Experimental legacy mode requires an explicitly unlocked bootloader. Your locked or unknown device cannot use live legacy flashing.")
+                    legacy_preflight(self.last_device_props, self.fw_model)
+                    if service or not any(s["operation"] == "erase" and s["partition"] == "userdata" for s in active):
+                        raise ValueError("Experimental downgrade requires a full flashfile with userdata erase; back up first.")
+                    if vb not in ("normal", "skip", "disable_verity"):
+                        raise ValueError("Unknown vbmeta mode.")
+                else:
+                    flash_preflight(self.device_sec_patch, self.fw_patch_var.get(), self.device_patch_source,
+                                    self.fw_patch_source, self.device_codename, self.fw_model, vb, False)
+                    car = self.fw_carrier_var.get().replace("FW Carrier:", "").strip().lower()
+                    if car not in ("", "unknown") and self.device_carrier not in ("", "N/A", "unknown") and car != self.device_carrier.lower():
+                        raise ValueError("Firmware carrier differs from device carrier. Cross-flashing is blocked.")
+                if not any(s["operation"] == "flash" for s in active):
+                    raise ValueError("No flash images are selected.")
+                if any(s["operation"] == "flash" and not s["md5"] for s in active):
+                    raise ValueError("Every live flash image needs an XML MD5. Missing checksums cannot be verified.")
+                for step in self.steps:
+                    allowed_skip = bool(legacy_skip_reason(step, vb, service)) if legacy else (service and step["operation"] == "erase" and step["partition"] in DATA_ERASE)
+                    if step["enabled"] == allowed_skip:
+                        raise ValueError("Unexpected partial sequence or selected protected step. Reload the manifest and use the displayed profile exclusions only.")
+                for i, step in enumerate(active):
+                    args = step_args(step, folder, vb)
+                    if args == ["reboot"] and i != len(active) - 1:
+                        raise ValueError("Reboot to system is only allowed as the final step.")
+        except (ValueError, OSError) as exc:
+            self._log(str(exc), "error")
+            messagebox.showerror("Preflight blocked", str(exc), parent=self.root)
+            return
+        if not is_dry:
+            self.quick_busy = True
+            try:
+                if legacy:
+                    omitted = ", ".join(s["partition"] or s["var"] for s in self.steps if not s["enabled"])
+                    confirmed = simpledialog.askstring("Experimental legacy downgrade",
+                        f"Device: {self.device_codename} / target: {self.fw_model}\n"
+                        f"vbmeta: {vb}\nOmitted: {omitted}\n\n"
+                        "This is the Gemini-style partial flash, NOT a verified downgrade. It can fail rollback, signature, boot, radio or partition checks and brick the phone. It WILL erase user data. "
+                        "Manufacturer cleanup steps may erase device configuration; radio bundles may erase modem data. Modified vbmeta reduces verified boot protection. Do not relock or take OTA updates after a mixed flash. Have exact recovery firmware and backups ready.\n\n"
+                        "Type EXPERIMENTAL to accept these risks:", parent=self.root) == "EXPERIMENTAL"
+                else:
+                    confirmed = messagebox.askyesno("Confirm stock firmware flash",
+                        f"Device: {serial} ({self.device_codename})\nManifest: {self.loaded_xml.name}\n\n"
+                        "Proceed only if you independently confirmed official stock firmware, exact SKU/CID, carrier and rollback compatibility. "
+                        "Patch dates and MD5 are NOT proof of compatibility or authenticity. Manufacturer cleanup steps may erase device configuration; radio bundles can also erase modem data. Data loss is possible. Back up your phone first.\n\nProceed?", parent=self.root)
+            finally:
+                self.quick_busy = False
+            if not confirmed:
+                return
+        self.is_flashing = True
+        self.abort_requested = False
+        self.btn_start_flash.config(state="disabled")
+        self.btn_abort_flash.config(state="normal")
+        self.progress_bar["value"] = 0
+        plan = (active, is_dry, folder, fb, serial, vb, self.device_codename, legacy, self.fw_model)
+        threading.Thread(target=self._flash_worker, args=plan, daemon=True).start()
+
+    def abort_flash_sequence(self) -> None:
+        if self.is_flashing:
+            self.abort_requested = True
+            self._log("Abort requested: stopping after the current command; do not unplug the device.", "warn")
+
+    def _verify_file_md5(self, path: Path, expected_md5: str) -> bool:
+        h = hashlib.md5()
+        with path.open("rb") as f:
+            while True:
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest().lower() == expected_md5.lower()
+
+    def _flash_worker(self, active_steps, is_dry, fw_dir, fb, serial, vb_mode, product, legacy=False, model="") -> None:
+        total = len(active_steps)
+        started = time.monotonic()
+        def status(step, value):
+            def apply():
+                for original in self.steps:
+                    if original["num"] == step["num"]:
+                        original["status"] = value
+                        break
+                self._render_queue_tree()
+            self.root.after(0, apply)
+        result = "Failed"
+        try:
+            commands = []
+            if not is_dry and vb_mode != "normal" and not legacy:
+                raise ValueError("Modified vbmeta requires explicit legacy mode.")
+            if legacy and any(legacy_skip_reason(step, vb_mode) for step in active_steps):
+                raise ValueError("Unexpected protected or omitted step in legacy plan.")
+            for step in active_steps:
+                if self.abort_requested:
+                    result = "Aborted (preflight)"
+                    return
+                args = step_args(step, fw_dir, vb_mode)
+                if step["operation"] == "flash":
+                    expected = step["md5"]
+                    if expected:
+                        if not re.fullmatch(r"[0-9a-fA-F]{32}", expected) or not self._verify_file_md5(Path(args[-1]), expected):
+                            status(step, "FAILED (MD5)")
+                            raise ValueError(f"MD5 mismatch or invalid checksum: {step['filename']}")
+                        status(step, "MD5 verified")
+                    elif not is_dry:
+                        raise ValueError("Missing MD5")
+                commands.append((step, args))
+            if not is_dry:
+                if not self._target_present(fb, serial):
+                    raise ValueError("Fastboot target changed before flashing")
+                rc, out = self._run_subprocess([fb, "-s", serial, "getvar", "product"], log_output=False)
+                if rc != 0 or normalized_props(out).get("product", "").casefold() != product.casefold():
+                    raise ValueError("Connected product changed or could not be verified")
+                if legacy:
+                    rc, out = self._run_subprocess([fb, "-s", serial, "getvar", "all"], log_output=False, timeout=8)
+                    fresh = normalized_props(out) if rc == 0 else {}
+                    if fresh.get("product", "").casefold() != product.casefold():
+                        raise ValueError("Fresh legacy product check failed.")
+                    legacy_preflight(fresh, model)
+            if not is_dry:
+                self.device_patch_cache.pop(serial, None)
+                self._save_patch_cache()
+            for idx, (step, args) in enumerate(commands, 1):
+                if self.abort_requested:
+                    result = "Aborted (between steps)"
+                    return
+                cmd = [fb] + (["-s", serial] if serial and serial != "N/A" else []) + args
+                if is_dry:
+                    if vb_mode == "disable_verity" and step["operation"] == "flash" and step["partition"].lower().startswith("vbmeta"):
+                        self._log("[DRY-RUN] Experimental modified vbmeta; not proof of compatibility.", "warn")
+                    self._log(f"[DRY-RUN] > {' '.join(cmd)}", "cmd")
+                    status(step, "Dry-Run OK")
+                else:
+                    if not self._target_present(fb, serial):
+                        raise ValueError("Target disconnected or another device appeared")
+                    if step["operation"] == "flash" and not self._verify_file_md5(Path(args[-1]), step["md5"]):
+                        raise ValueError("Image changed after preflight")
+                    if self.abort_requested:
+                        result = "Aborted (between steps)"
+                        return
+                    status(step, "Flashing...")
+                    rc, _ = self._run_subprocess(cmd, log_output=True, timeout=600)
+                    if rc != 0:
+                        status(step, "FAILED")
+                        raise RuntimeError(f"Stopped at step #{step['num']}; check device state before retrying.")
+                    if args in (["reboot-bootloader"], ["reboot", "bootloader"], ["reboot", "fastboot"]):
+                        # Allow USB re-enumeration, then require same target and requested mode.
+                        time.sleep(2)
+                        deadline = time.monotonic() + 60
+                        while time.monotonic() < deadline:
+                            if self.abort_requested:
+                                result = "Aborted (after reboot)"
+                                return
+                            if self._target_present(fb, serial):
+                                rc, out = self._run_subprocess([fb, "-s", serial, "getvar", "is-userspace"], log_output=False, timeout=5)
+                                want = "yes" if args == ["reboot", "fastboot"] else "no"
+                                if rc == 0 and normalized_props(out).get("is-userspace", "").lower() == want:
+                                    break
+                            time.sleep(1)
+                        else:
+                            raise RuntimeError("Timed out waiting for expected Fastboot mode")
+                    status(step, "OKAY")
+                pct = int(idx * 100 / total)
+                self.root.after(0, lambda p=pct, i=idx: (self.progress_bar.configure(value=p), self.progress_pct_var.set(f"Step {i}/{total} ({p}%)")))
+            result = ("Dry-run complete" if is_dry else "Commands completed") + f" ({time.monotonic()-started:.1f}s)"
+        except Exception as exc:
+            self._log(str(exc), "error")
+            result = "Failed — see log"
+        finally:
+            self._log(result, "success" if result.startswith(("Commands completed", "Dry-run complete")) else "error")
+            if not is_dry:
+                self.root.after(0, self._set_offline)
+            self._finish_flash(result)
+
+    def _finish_flash(self, label: str) -> None:
+        def _done():
+            self.is_flashing = False
+            self.btn_start_flash.config(state="normal")
+            self.btn_abort_flash.config(state="disabled")
+            self.progress_pct_var.set(label)
+            self._render_queue_tree()
+
+        self.root.after(0, _done)
+
+    def install_adb_fastboot(self) -> None:
+        if self.is_flashing or self.quick_busy or self.refresh_busy:
+            return
+        self.quick_busy = True
+        def _worker():
+            self._log("Installing Google Android Platform-Tools (ADB & Fastboot) via winget...", "info")
+            rc, _ = self._run_subprocess(
+                ["winget", "install", "--id", "Google.PlatformTools", "-e", "--accept-source-agreements", "--accept-package-agreements"],
+                log_output=True,
+                timeout=120,
+            )
+            if rc == 0:
+                self.adb_path = self._resolve_tool("adb.exe", "adb")
+                self.fastboot_path = self._resolve_tool("fastboot.exe", "fastboot")
+                self.root.after(0, lambda: (self.fastboot_bin_var.set(self.fastboot_path), self._set_offline(), self._update_prereq_badges()))
+            self.root.after(0, lambda: setattr(self, "quick_busy", False))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def install_moto_drivers(self) -> None:
+        self._log("Opening official Motorola Mobile USB Drivers download page...", "info")
+        webbrowser.open("https://en-us.support.motorola.com/app/usb-drivers")
+
+    def open_download_fw_dialog(self) -> None:
+        webbrowser.open("https://mirrors.lolinet.com/firmware/lenomola/")
+
+    def open_logs_folder(self) -> None:
+        try:
+            os.startfile(str(self.logs_dir))
+        except Exception as exc:
+            self._log(f"Could not open Logs folder: {exc}", "error")
+
+    def save_log_as(self) -> None:
+        dest = filedialog.asksaveasfilename(
+            title="Save Console Log As",
+            defaultextension=".txt",
+            initialfile=self.session_log_path.name,
+            filetypes=[("Text Files", "*.txt"), ("All Files", "*.*")],
+        )
+        if not dest:
+            return
+        try:
+            content = self.console_text.get("1.0", "end-1c")
+            Path(dest).write_text(content, encoding="utf-8")
+            self._log(f"Saved console log to {dest}", "success")
+        except OSError as exc:
+            self._log(f"Failed to save log: {exc}", "error")
+
+    def clear_console(self) -> None:
+        self.console_text.configure(state="normal")
+        self.console_text.delete("1.0", "end")
+        self.console_text.configure(state="disabled")
+
+    def show_setup_guide(self) -> None:
+        messagebox.showinfo(
+            "First-Time Setup Guide",
+            "1. On your Motorola phone, go to Settings -> About -> Device identifiers and tap 'Build number' 7 times.\n"
+            "2. Open Settings -> System -> Developer options and enable 'OEM unlocking' and 'USB debugging'.\n"
+            "3. Ensure both ADB/Fastboot (Platform-Tools) and Motorola Mobile USB Drivers are installed.\n"
+            "4. Boot into Fastboot Mode (Volume Down + Power) and click 'Refresh Device'.",
+            parent=self.root,
+        )
+
+    def show_about_dialog(self) -> None:
+        messagebox.showinfo(
+            "About MotoFlasher by Kards",
+            f"MotoFlasher by Kards v{VERSION}\nUniversal Motorola & Lenovo Fastboot Utility\n\nIncludes experimental legacy Safe Skip, conservative stock preflight and MD5 validation. Patch screening is not rollback verification.",
+            parent=self.root,
+        )
+
+
+def main() -> None:
+    log_dir = _app_base_dir() / "Logs"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        log_dir = Path(os.environ.get("TEMP", "."))
+
+    crash_log = log_dir / "startup_error.log"
+
+    def _handle_uncaught(exc_type, exc_value, exc_tb) -> None:
+        details = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        try:
+            crash_log.write_text(details, encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            messagebox.showerror("MotoFlasher Error", f"{exc_value}\n\nSaved to:\n{crash_log}")
+        except Exception:
+            pass
+
+    sys.excepthook = _handle_uncaught
+
+    try:
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+        root = tk.Tk()
+        app = MotoFlasherApp(root)
+        root.deiconify()
+        root.lift()
+        root.mainloop()
+    except Exception:
+        details = traceback.format_exc()
+        try:
+            crash_log.write_text(details, encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            err_root = tk.Tk()
+            err_root.withdraw()
+            messagebox.showerror("MotoFlasher Failed to Open", f"Details saved to:\n{crash_log}\n\n{details[-700:]}")
+            err_root.destroy()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    main()

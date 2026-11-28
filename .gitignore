@@ -1,0 +1,44 @@
+# Python / local tools
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.env
+.env.*
+# PyInstaller output
+build/
+build_*/
+dist/
+dist_*/
+*.spec
+*.exe
+*.dll
+# Device data / diagnostics
+[Ll]ogs/
+*.log
+MotoFlasher_Log_*.txt
+device_info*.txt
+device_props*.txt
+device_patches*.json
+*unlock*key*.txt
+# Firmware and local tools
+*.img
+*.bin
+*.mbn
+*.elf
+*.sparsechunk.*
+*.zip
+*.7z
+*.rar
+flashfile*.xml
+servicefile*.xml
+platform-tools/
+# Original assets pending redistribution clearance
+moto_logo.png
+motoflasher.ico
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

@@ -1,2 +1,74 @@
-# MotoFlasher
-Universal Windows fastboot flasher &amp; bootloader toolkit for Motorola and Lenovo devices with streaming MD5 verification, Smart Auto-Detect Anti-Rollback (ARB) protection, carrier channel configuration, and safe bootloader unlock/relock checks.
+# MotoFlasher by Kards
+
+**v1.2.2 · Windows x64 · Public beta candidate**
+
+An independent desktop utility for managing Motorola and Lenovo Android firmware using ADB and Fastboot. Built with Python and Tkinter. Developed as a community project by Kards, with AI-assisted development.
+
+> [!WARNING]
+> Firmware flashing may erase all data or permanently damage a device. Back up your data, charge the phone, and obtain the exact manufacturer recovery firmware before use. Universal compatibility and anti-brick protection are not established. Dry-Run is enabled by default. Do not use this beta to bypass a device's security restrictions.
+
+## Features
+
+- ADB/Fastboot detection, device telemetry, and read-only diagnostic commands.
+- Motorola `flashfile.xml` and `servicefile.xml` execution queue with selectable steps, filters, and plan export.
+- Background MD5 checks, file-size reporting, and preflight validation.
+- Live command logging, fixed device targeting, and stop-on-failure handling.
+- Device rollback-index telemetry where `oem read_sv` is supported.
+- Official bootloader unlock workflow, masked unlock data, and carrier configuration tools.
+- Experimental legacy downgrade planning with selectable GPT/bootloader and vbmeta handling. This is not verified anti-rollback protection.
+
+## Getting started
+
+### Portable Windows build
+
+Once a maintainer-reviewed release is published, obtain the EXE and its SHA-256 file from [Releases](https://github.com/kards010/MotoFlasher/releases). The executable is currently not code-signed. Verify its hash before running. The GitHub source archive does not contain the compiled application.
+
+Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) and the [Motorola USB drivers](https://en-us.support.motorola.com/app/usb-drivers) separately. Extract the tools to a trusted directory and select the Fastboot executable in the app if it is not on PATH.
+
+### Run from source
+
+Use Python 3.10 or later with Tcl/Tk. Python 3.13 x64 is the selected CI build environment.
+
+```bat
+python -m unittest -v test_motoflasher
+python motoflasher.py
+```
+
+### Build locally
+
+```bat
+build_exe.bat
+```
+
+The batch script runs the offline tests, ensures a compatible PyInstaller is installed, and creates `dist\MotoFlasher_by_Kards.exe`. The build works without custom icon/logo files. Alternatively install build dependencies with `python -m pip install -r requirements-dev.txt`.
+
+### First use
+
+1. Connect one supported device and refresh device information.
+2. Select a trusted, extracted, exact-model stock firmware package and its XML profile.
+3. Keep Dry-Run enabled. Review every operation, checksum, and compatibility warning.
+4. Only consider live flashing after verifying model/SKU, region, rollback compatibility, recovery options and charge. Stop if compatibility is uncertain.
+
+`servicefile.xml` avoids the selected user-data erase operations, but is not a guarantee of data preservation. Manufacturer cleanup commands and radio bundles may erase configuration even when user data is retained.
+
+## Compatibility and limitations
+
+| Item | Status |
+| --- | --- |
+| Offline unit tests (current source) | 31 passed on Linux in the preparation environment |
+| Windows executable and live USB | Not yet verified for this revision |
+| Lenovo Legion Y70 2026 (XT2611-1) | Historical stock flashing with v1.0 completed in Fastboot; this revision not hardware-validated |
+| Android 17 China to Android 16 Global conversion | Not verified; known rollback conflict in the studied builds |
+| Other Motorola/Lenovo models | Not yet established |
+
+RIL telemetry is diagnostic, not a full target rollback gate. Patch dates are not rollback counters. Exact-product preflight may block related regional variants. GPT and dynamic partition analysis are not implemented. Experimental live mode requires an explicitly unlocked bootloader, but unlocking does not establish compatibility. Automatic relocking is disabled. MD5 checks confirm manifest consistency, not authenticity. Do not relock after unverified mixed firmware.
+
+## Logs and privacy
+
+Logs and cached device metadata are stored locally in `Logs/`. Redaction is best-effort; review reports before sharing. Never post device serials, IMEI, UID, eSIM IDs, unlock data/keys, or personal file paths. Do not commit firmware packages or local device data.
+
+## Project status and attribution
+
+MotoFlasher is independent and is not affiliated with Motorola, Lenovo, or Google. Product names identify compatible platforms only. The project was inspired by MotoFlashPro; original source provenance and any applicable licenses must be verified before public distribution. No open-source license is granted by this preparation package. See [LICENSING.md](LICENSING.md). Trademark/logo assets and screenshots with private data have deliberately been excluded.
+
+See [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).

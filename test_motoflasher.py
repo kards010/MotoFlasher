@@ -1,0 +1,370 @@
+"""Offline tests. No adb/fastboot commands are sent to hardware."""
+import hashlib
+import threading
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+import motoflasher as m
+
+
+def step(op='flash', part='boot', name='boot.img', var='', md5='', num=1):
+    return dict(operation=op, partition=part, filename=name, var=var, md5=md5, num=num, enabled=True)
+
+
+class SafetyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        self.image = self.folder / 'boot.img'
+        self.image.write_bytes(b'test image')
+        self.md5 = hashlib.md5(self.image.read_bytes()).hexdigest()
+
+    def test_calendar(self):
+        self.assertIsNone(m.parse_security_patch_tuple('2026-02-31'))
+        self.assertIsNone(m.parse_security_patch_tuple('2026-02'))
+        self.assertIsNone(m.is_lower_security_patch('unknown', '2026-10-01'))
+        self.assertEqual(m.parse_security_patch_tuple('2024-02-29'), (2024, 2, 29))
+
+    def test_boot_headers(self):
+        for version in range(5):
+            with self.subTest(version=version):
+                h = bytearray(1600)
+                h[:8] = b'ANDROID!'
+                struct.pack_into('<I', h, 40, version)
+                struct.pack_into('<I', h, 16 if version >= 3 else 44, (26 << 4) | 10)
+                self.image.write_bytes(h)
+                self.assertEqual(m.decode_android_boot_image_patch(self.image), '2026-10-01')
+        self.image.write_bytes(b'VNDRBOOT' + bytes(1600))
+        self.assertIsNone(m.decode_android_boot_image_patch(self.image))
+
+    def test_avb(self):
+        key, val = b'com.android.build.system.security_patch', b'2026-10-05'
+        payload = struct.pack('>QQ', len(key), len(val)) + key + b'\0' + val + b'\0'
+        payload += bytes((-len(payload)) % 8)
+        desc = struct.pack('>QQ', 0, len(payload)) + payload
+        h = bytearray(256)
+        h[:4] = b'AVB0'
+        struct.pack_into('>QQ', h, 12, 0, len(desc))
+        struct.pack_into('>QQ', h, 96, 0, len(desc))
+        self.image.write_bytes(h + desc)
+        self.assertEqual(m.avb_system_patches(self.image), {'2026-10-05'})
+        self.image.write_bytes(h + desc[:-1])
+        self.assertEqual(m.avb_system_patches(self.image), set())
+
+    def test_paths(self):
+        self.assertEqual(m.safe_image_path(self.folder, 'boot.img'), self.image)
+        for name in ('../boot.img', 'C:\\boot.img', '/boot.img', '--slot=a', 'missing.img'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                m.safe_image_path(self.folder, name)
+
+    def test_operations(self):
+        self.assertEqual(m.step_args(step(), self.folder), ['flash', 'boot', str(self.image)])
+        self.assertEqual(m.step_args(step('oem', '', '', 'fb_mode_set'), self.folder), ['oem','fb_mode_set'])
+        for s in (step('oem','','','lock'), step('erase','modemst1',''), step('flash','--slot','boot.img'), step('flashing','','','unlock')):
+            with self.assertRaises(ValueError):
+                m.step_args(s, self.folder)
+        self.assertTrue(m.protected_step(step(part='bootloader_a')))
+
+    def test_patch_sources_and_product(self):
+        args = ['2026-10-01','2026-10-05','device','explicit XML','demo','demo','normal',False]
+        m.flash_preflight(*args)
+        for index, value in ((0,'unknown'), (1,'2026-09-01'),(2,'estimate'),(3,'boot month'),(5,'other'),(6,'disable_verity'),(7,True)):
+            bad = args.copy(); bad[index] = value
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                m.flash_preflight(*bad)
+
+    def test_props(self):
+        self.assertEqual(m.normalized_props('(bootloader) product: demo\nsecurity-patch[0]: 2026-10-05')['security-patch'], '2026-10-05')
+        self.assertEqual(m.fastboot_serials('A fastboot\nB fastbootd'), ['A','B'])
+
+    def worker(self, dry=False, rc=0, abort=False, md5=None, present=True):
+        app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+        app.root = Mock()
+        app._log = Mock()
+        app._finish_flash = Mock()
+        app._target_present = Mock(return_value=present)
+        app.abort_requested = abort
+        app.device_patch_cache = {}
+        app._save_patch_cache = Mock()
+        def fake(args, **kwargs):
+            return (0, 'product: demo') if 'getvar' in args else (rc, 'FAILED' if rc else 'OKAY')
+        app._run_subprocess = Mock(side_effect=fake)
+        a = step(md5=self.md5 if md5 is None else md5)
+        b = step(md5=self.md5, num=2)
+        app._flash_worker([a,b], dry, self.folder, 'fake-fastboot', 'SERIAL1', 'normal', 'demo')
+        return app
+
+    def test_dry_run_never_runs_commands(self):
+        app = self.worker(dry=True)
+        app._run_subprocess.assert_not_called()
+        self.assertIn('Dry-run complete', app._finish_flash.call_args.args[0])
+
+    def test_failure_stops_and_targets_serial(self):
+        app = self.worker(rc=1)
+        calls = [c.args[0] for c in app._run_subprocess.call_args_list]
+        self.assertEqual(len(calls), 2)  # product check, first flash; no second flash
+        self.assertEqual(calls[1][:4], ['fake-fastboot','-s','SERIAL1','flash'])
+        self.assertIn('Failed', app._finish_flash.call_args.args[0])
+
+    def test_bad_checksum_and_abort_no_commands(self):
+        for kwargs in ({'md5':'0'*32}, {'abort':True}, {'present':False}):
+            app = self.worker(**kwargs)
+            app._run_subprocess.assert_not_called()
+            self.assertNotIn('completed', app._finish_flash.call_args.args[0])
+
+    def test_success(self):
+        app = self.worker()
+        self.assertEqual(app._run_subprocess.call_count, 3)
+        self.assertIn('Commands completed', app._finish_flash.call_args.args[0])
+
+    def test_streaming_and_failed_output(self):
+        app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+        app._log = Mock()
+        rc, out = app._run_subprocess([sys.executable, '-c', 'print("FAILED (remote: test)")'], timeout=5)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('FAILED', out)
+
+
+class LegacyTests(unittest.TestCase):
+    setUp = SafetyTests.setUp
+    # Separate tests of the restored mode; no real device/tool calls.
+    def test_lock_state_and_avr_identity(self):
+        props = m.normalized_props("(bootloader) product: avr\n(bootloader) sku: XT2611-1\n(bootloader) securestate: flashing_locked:SDP\n(bootloader) ro.build.fingerprint[0]: Lenovo/avr_cn/avr:17/A171WWH.42-35\n(bootloader) ro.build.fingerprint[1]: -16/id:user/release-keys")
+        self.assertEqual(props['ro.build.fingerprint'], 'Lenovo/avr_cn/avr:17/A171WWH.42-35-16/id:user/release-keys')
+        self.assertEqual(m.bootloader_state(props), 'LOCKED')
+        with self.assertRaises(ValueError):
+            m.legacy_preflight(props, 'avr_g')
+        props['securestate'] = 'flashing_unlocked:SDP'
+        m.legacy_preflight(props, 'avr_g')
+        props['sku'] = 'unrelated'
+        with self.assertRaises(ValueError):
+            m.legacy_preflight(props, 'avr_g')
+        self.assertEqual(m.bootloader_state({'unlocked':'yes','securestate':'flashing_locked:SDP'}), 'UNKNOWN')
+        self.assertEqual(m.bootloader_state({'iswarrantyvoid':'yes'}), 'UNKNOWN')
+
+    def test_legacy_profile(self):
+        for part in ('partition', 'bootloader', 'abl_a'):
+            self.assertTrue(m.legacy_skip_reason(step(part=part), 'disable_verity'))
+        self.assertFalse(m.legacy_skip_reason(step(), 'disable_verity')) # original retains boot flash
+        vb = step(part='vbmeta_system')
+        self.assertTrue(m.legacy_skip_reason(vb, 'skip'))
+        self.assertFalse(m.legacy_skip_reason(vb, 'disable_verity'))
+        self.assertEqual(m.step_args(vb, self.folder, 'disable_verity'), ['--disable-verity','--disable-verification','flash','vbmeta_system',str(self.image)])
+        self.assertEqual(m.step_args(vb, self.folder), ['flash','vbmeta_system',str(self.image)])
+        self.assertFalse(m.legacy_skip_reason(step('erase','apdp',''), 'normal'))
+        self.assertFalse(m.legacy_skip_reason(step('erase','userdata',''), 'normal'))
+        self.assertFalse(m.legacy_skip_reason(step('erase','modemst1',''), 'normal'))
+
+    def test_auto_mode_and_manual_choice(self):
+        app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+        app.is_flashing = False
+        app.steps = [step()]
+        app.loaded_xml = self.folder / 'flashfile.xml'
+        app.device_serial = 'fake'
+        app.device_sec_patch = '2026-10-01'
+        app.fw_patch_var = Mock(); app.fw_patch_var.get.return_value = 'FW Patch: 2026-08-01'
+        app.arb_safe_var = Mock(); app.vbmeta_mode_var = Mock()
+        app._log = Mock(); app._recompute_step_states = Mock()
+        app._evaluate_auto_arb()
+        app.arb_safe_var.set.assert_called_once_with(True)
+        app.vbmeta_mode_var.set.assert_called_once_with('disable_verity')
+        app._evaluate_auto_arb()
+        self.assertEqual(app.vbmeta_mode_var.set.call_count, 1)
+        app.device_sec_patch = '2026-07-01'
+        app._evaluate_auto_arb()
+        app.arb_safe_var.set.assert_called_with(False)
+        app.vbmeta_mode_var.set.assert_called_with('normal')
+
+    def test_legacy_worker_fresh_lock_and_flags(self):
+        for lock in ('flashing_locked:SDP','flashing_unlocked:SDP'):
+            with self.subTest(lock=lock):
+                app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+                app.root=Mock(); app._log=Mock(); app._finish_flash=Mock()
+                app._target_present=Mock(return_value=True); app.abort_requested=False
+                app.device_patch_cache={}; app._save_patch_cache=Mock()
+                def fake(args, **kwargs):
+                    if 'all' in args:
+                        return 0, f'product: avr\nsku: XT2611-1\nsecurestate: {lock}\nro.build.fingerprint: Lenovo/avr_cn/avr:17/build/id:user/release-keys'
+                    if 'getvar' in args:
+                        return 0, 'product: avr'
+                    return 0, 'OKAY'
+                app._run_subprocess=Mock(side_effect=fake)
+                a=step(part='vbmeta',md5=self.md5)
+                app._flash_worker([a], False, self.folder, 'fake-fastboot','SERIAL1','disable_verity','avr',True,'avr_g')
+                writes=[c.args[0] for c in app._run_subprocess.call_args_list if 'flash' in c.args[0]]
+                if lock == 'flashing_locked:SDP':
+                    self.assertEqual(writes,[])
+                    self.assertIn('Failed',app._finish_flash.call_args.args[0])
+                else:
+                    self.assertEqual(writes,[['fake-fastboot','-s','SERIAL1','--disable-verity','--disable-verification','flash','vbmeta',str(self.image)]])
+                    self.assertIn('Commands completed',app._finish_flash.call_args.args[0])
+
+    def test_legacy_dry_run_has_no_device_calls(self):
+        app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+        app.root=Mock(); app._log=Mock(); app._finish_flash=Mock()
+        app.abort_requested=False; app._run_subprocess=Mock()
+        app._flash_worker([step(part='vbmeta',md5=self.md5)], True, self.folder, 'fake-fastboot','SERIAL1','disable_verity','avr',True,'avr_g')
+        app._run_subprocess.assert_not_called()
+        self.assertIn('Dry-run complete',app._finish_flash.call_args.args[0])
+        self.assertTrue(any('--disable-verity --disable-verification flash vbmeta' in c.args[0] for c in app._log.call_args_list))
+
+
+class DeviceRefreshTests(unittest.TestCase):
+    def app(self):
+        app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+        app.root = Mock()
+        app.root.after.return_value = 'timer'
+        app._log = Mock()
+        app.is_flashing = app.quick_busy = False
+        app.refresh_busy = True
+        app._poll_after_id = None
+        app._pending_read = None
+        app.conn_mode = 'FASTBOOT'
+        app.device_serial = 'SERIAL1'
+        app.fastboot_path = 'fake-fastboot'
+        app.fastboot_bin_var = Mock()
+        app.fastboot_bin_var.get.return_value = 'fake-fastboot'
+        return app
+
+    def test_read_queued_during_refresh(self):
+        app = self.app()
+        app._quick_target = Mock()
+        cb = Mock()
+        app._run_quick_cmd(['oem', 'get_unlock_data'], cb)
+        self.assertEqual(app._pending_read, ('fake-fastboot', 'SERIAL1', ['oem','get_unlock_data'], cb))
+        app._quick_target.assert_not_called()
+        app._run_quick_cmd = Mock()
+        app._finish_device_refresh()
+        app._run_quick_cmd.assert_called_once_with(['oem','get_unlock_data'], cb)
+        self.assertFalse(app.refresh_busy)
+        self.assertIsNone(app._pending_read)
+        app.root.after.assert_called_once_with(15000, app._poll_device_loop)
+
+    def test_changed_target_cancels_read(self):
+        for attr, val in [('device_serial','SERIAL2'), ('conn_mode','OFFLINE')]:
+            app = self.app()
+            app._run_quick_cmd(['getvar','all'])
+            setattr(app, attr, val)
+            app._run_quick_cmd = Mock()
+            app._finish_device_refresh()
+            app._run_quick_cmd.assert_not_called()
+            self.assertIsNone(app._pending_read)
+
+    def test_mutations_never_queued(self):
+        app = self.app()
+        with patch.object(m.messagebox, 'showinfo') as info:
+            for args in (['reboot'], ['oem','unlock','TEST'], ['erase','carrier']):
+                app._run_quick_cmd(args)
+                self.assertIsNone(app._pending_read)
+            self.assertEqual(info.call_count, 3)
+
+    def test_poll_skips_active_operation(self):
+        app = self.app()
+        app._refresh_device_worker = Mock()
+        app._poll_device_loop()
+        app._refresh_device_worker.assert_not_called()
+        app.root.after.assert_called_once_with(2000, app._poll_device_loop)
+
+    def test_single_device_still_required(self):
+        app = self.app()
+        for out, expected in [('SERIAL1 fastboot',True), ('SERIAL1 fastboot\nSERIAL2 fastboot',False), ('SERIAL2 fastboot',False), ('',False)]:
+            app._run_subprocess = Mock(return_value=(0,out))
+            self.assertEqual(app._target_present('fake-fastboot','SERIAL1'), expected)
+
+
+class ClassicUpdateTests(unittest.TestCase):
+    def test_carrier_hint_no_guesses(self):
+        self.assertEqual(m.infer_carrier('AVR_G_TELEU_CFC.xml', ''), 'teleu')
+        self.assertEqual(m.infer_carrier('AVR_G_CFC.xml', ''), '')
+        self.assertEqual(m.infer_carrier('AVR_G_TELEU', 'carrier=retus'), '')
+
+    def test_ril_parse(self):
+        self.assertEqual(m.parse_ril('(bootloader) NOTE: vbmeta RIL is 0.\n(bootloader) RIL #0 = 5\n(bootloader) RIL #2 = 5\n(bootloader) RIL #3 - #31 = 0'), {0:5,2:5})
+        self.assertEqual(m.parse_ril('not found'), {})
+
+    def test_log_redaction(self):
+        for line in ('(bootloader) imei: SECRET', '(bootloader) esimid/.auto_detected: SECRET', '(bootloader) uid: SECRET', 'SECRET fastboot', '> fastboot -s SECRET getvar all', 'Detected Fastboot device: SECRET (avr)'):
+            self.assertNotIn('SECRET', m.redact_log_line(line))
+        self.assertEqual(m.redact_log_line('(bootloader) product: avr'), '(bootloader) product: avr')
+
+    def test_checksum_states(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)/'test.img'; p.write_bytes(b'test')
+            event = threading.Event()
+            expected = hashlib.md5(b'test').hexdigest()
+            self.assertEqual(m.image_checksum(p,expected,event),'MD5 OK')
+            self.assertEqual(m.image_checksum(p,'0'*32,event),'MD5 FAILED')
+            self.assertEqual(m.image_checksum(p,'bad',event),'MD5 INVALID')
+            self.assertEqual(m.image_checksum(p,'',event),'No MD5')
+            event.set()
+            self.assertEqual(m.image_checksum(p,expected,event),'Canceled')
+
+    def test_manual_profile_not_overwritten(self):
+        app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+        app.is_flashing=False; app.steps=[step()]; app._manual_profile=True
+        app.arb_safe_var=Mock(); app.vbmeta_mode_var=Mock()
+        app._evaluate_auto_arb()
+        app.arb_safe_var.set.assert_not_called()
+        app.vbmeta_mode_var.set.assert_not_called()
+
+
+class StockXMLRevisionTests(unittest.TestCase):
+    def test_known_cleanup_arguments(self):
+        for part in ('debug_token', 'carrier', 'ddr', 'apdp', 'apdpb'):
+            self.assertEqual(m.step_args(step('erase', part, ''), '.'), ['erase', part])
+        for field in ('console', 'cmdl'):
+            self.assertEqual(m.step_args(step('oem', '', '', 'config unset '+field), '.'), ['oem','config','unset',field])
+
+    def test_unknown_operations_still_rejected(self):
+        for s in (step('erase','persist',''), step('erase','modemst2',''), step('oem','','','config unset other'), step('oem','','','config unset console extra')):
+            with self.assertRaises(ValueError):
+                m.step_args(s, '.')
+
+    def test_queue_modes(self):
+        for service in (False, True):
+            for legacy in (False, True):
+                app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+                app.is_flashing = False
+                app.loaded_xml = Path('servicefile.xml' if service else 'flashfile.xml')
+                app.arb_safe_var = Mock(); app.arb_safe_var.get.return_value = legacy
+                app.vbmeta_mode_var = Mock(); app.vbmeta_mode_var.get.return_value = 'normal'
+                app.steps = [step('erase', part, '') for part in ('userdata','metadata','debug_token','carrier','ddr','apdp','apdpb')]
+                app.steps += [step('oem','','','config unset '+field) for field in ('console','cmdl')]
+                app._render_queue_tree = Mock()
+                app._recompute_step_states()
+                self.assertEqual([s['enabled'] for s in app.steps[:2]], [not service]*2)
+                self.assertEqual([s['enabled'] for s in app.steps[2:]], [True]*7)
+                self.assertTrue(all(s['status']=='Ready (stock cleanup)' for s in app.steps[2:]))
+
+
+    def test_legacy_cleanup_worker(self):
+        steps = [step('erase', part, '', num=i) for i, part in enumerate(sorted(m.STOCK_CONFIG_ERASE), 1)]
+        steps += [step('oem', '', '', var, num=i) for i, var in enumerate(sorted(m.STOCK_CONFIG_OEM), 6)]
+        for dry, locked in ((True, False), (False, True), (False, False)):
+            with self.subTest(dry=dry, locked=locked):
+                app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+                app.root = Mock(); app._log = Mock(); app._finish_flash = Mock()
+                app._target_present = Mock(return_value=True); app.abort_requested = False
+                app.device_patch_cache = {}; app._save_patch_cache = Mock()
+                def fake(args, **kwargs):
+                    if 'all' in args:
+                        return 0, 'product: avr\nsku: XT2611-1\nsecurestate: flashing_' + ('locked' if locked else 'unlocked') + ':SDP\nro.build.fingerprint: Lenovo/avr_cn/avr:17/build/id:user/release-keys'
+                    if 'getvar' in args:
+                        return 0, 'product: avr'
+                    return 0, 'OKAY'
+                app._run_subprocess = Mock(side_effect=fake)
+                app._flash_worker(steps, dry, Path('.'), 'fake-fastboot', 'SERIAL1', 'normal', 'avr', True, 'avr_g')
+                calls = [c.args[0][3:] for c in app._run_subprocess.call_args_list if c.args[0][3] in ('erase','oem')]
+                self.assertEqual(calls, [] if dry or locked else [m.step_args(s, '.') for s in steps])
+                if dry:
+                    app._run_subprocess.assert_not_called()
+                if locked:
+                    self.assertIn('Failed', app._finish_flash.call_args.args[0])
+
+
+if __name__ == '__main__':
+    unittest.main()

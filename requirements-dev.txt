@@ -1,0 +1,2 @@
+# Build dependency only. Runtime uses the Python standard library + external platform-tools.
+pyinstaller>=6.21,<7
