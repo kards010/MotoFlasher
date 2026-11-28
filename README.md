@@ -1,6 +1,6 @@
 # MotoFlasher by Kards
 
-**v1.2.3-dev · Windows x64 · Development branch (not released)**
+**v1.2.3-dev · Windows x64 · Development source (not released)**
 
 An independent Windows firmware management utility designed for Motorola smartphones and selected Lenovo smartphones using Motorola-compatible Fastboot XML firmware packages. Built with Python and Tkinter. Developed as a community project by Kards, with AI-assisted development.
 
@@ -69,7 +69,7 @@ The batch script runs the offline tests, ensures a compatible PyInstaller is ins
 
 | Item | Status |
 | --- | --- |
-| Offline unit tests (current source) | 31 passed in Linux preparation and Windows CI |
+| Offline unit tests (current source) | See current Windows CI; v1.2.2 passed 31 tests |
 | Windows x64 build | Successful ([CI build](https://github.com/kards010/MotoFlasher/actions/runs/46106571813)); release checksum published |
 | Physical-device flashing | No full end-to-end hardware validation established for v1.2.2 |
 | Lenovo Legion Y70 2026 (XT2611-1) | Historical stock flashing with v1.0 completed in Fastboot; this revision not hardware-validated |
@@ -81,7 +81,15 @@ RIL telemetry is diagnostic, not a full target rollback gate. Patch dates are no
 
 ## Manual bootloader relock (development only)
 
-Section 3 offers Check / Relock with the manufacturer-supported lock command. It checks fresh Fastboot identity, explicit unlocked state, bootloader mode and identifiable Qualcomm hardware; it compares original product, SKU, CID and carrier supplied from an independent pre-flash record. It requires typed confirmation, does not pre-erase or auto-reboot, and blocks after a live flash in the same session. It does not establish authenticity, actual factory region, rollback compatibility or successful boot. Verify those independently. Never relock after cross-region or mixed firmware, especially on MediaTek. A command returning OKAY is not proof of a successful boot. Not hardware-tested.
+Section 3 offers Check / Relock with the manufacturer-supported lock command. It checks fresh Fastboot identity, explicit unlocked state, bootloader mode and identifiable Qualcomm hardware; it compares original product, SKU, CID and carrier supplied from an independent pre-flash record. It requires typed confirmation, does not pre-erase or auto-reboot, and normally blocks after a live flash in the same session; the narrow original-China restoration below is the exception. It does not establish authenticity, actual factory region, rollback compatibility or successful boot. Verify those independently. Never relock non-original-region or mixed firmware, especially on MediaTek. A command returning OKAY is not proof of a successful boot. Not hardware-tested.
+
+## Experimental original-China restoration (AVR, development only)
+
+A historical November 26, 2026 v1.0 log records Global teleu -> original China retcn, all 63 XML operations, 51 image MD5 checks, 37 super chunks, carrier configuration and an accepted OEM lock. It does not record Android boot. No private log data is published.
+
+The new narrow profile recognizes the exact reference China Android 17 A171WWH.42-35-16 manifest, XT2611-1 / avr / SM8845 / 512 GB UFS / CID 0x000B, explicit unlocked bootloader Fastboot and Global avr_g fingerprint/teleu channel. Use a trusted original factory record, official signed firmware and independent full compatibility checks. Manifest SHA-256, six critical image SHA-256 values, all XML MD5 values, non-older explicit patch, and fresh RIL locations 0 and 2 (<=5) are checked; these do not establish all rollback counters, partition compatibility or manufacturer authenticity.
+
+With the exact full flashfile selected, turn off legacy Safe Skip, use normal vbmeta, review Dry-Run, and only then explicitly confirm RESTORE CN if all independent checks pass. No automatic reboot or lock; apply retcn through Section 4, boot Android, authorize ADB and refresh until the app observes the expected build, carrier and completed boot, then return to Fastboot. Section 3 permits manual oem lock after fresh original-region identity/verity checks and typed confirmation. A failed/incomplete or modified flash, rollback warning during restoration, missing boot evidence, unsupported hardware or non-original region does not qualify. Receipt is session-local, not a persistent attestation or hardware certification. General downgrade mode still exists but cannot qualify for this relock exception. The reverse CN-to-Global conversion is not enabled by this profile.
 
 ## Logs and privacy
 

@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.2.3-dev — Manual stock relock (unreleased)
+## 1.2.3-dev — Original-China AVR restoration and manual stock relock (unreleased)
+
+- Add narrow experimental full-stock return-to-China profile for the reference XT2611-1 512 GB build; pin manifest and six critical hashes, retain full XML MD5 and fresh RIL checks.
+- Record same-session full completion, require observed Android boot/retcn and fresh original identity/verity before manual relock; never auto-lock. Detect rollback warnings even with OKAY.
+- Retain MediaTek and non-original-region relock restrictions. No hardware validation claimed.
+
 
 - Add explicit, manually confirmed original-region Qualcomm relock option, with fresh identity and mode checks. No automatic erase, reboot or retry.
 - Block MediaTek, unknown hardware/identity, conflicting carrier/SKU/CID/product and live flash attempts in the same session. Manufacturer approval, installed stock and rollback compatibility must be independently verified.

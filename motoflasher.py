@@ -283,9 +283,84 @@ def relock_identity(props, original, command):
         if actual in unknown or expected in unknown or actual != expected:
             raise ValueError(f"Original stock identity cannot be matched: {k}. Cross-region relock is not supported.")
     for k in ("verity", "verity-state", "verity-mode", "ro.boot.veritymode"):
-        if k in props and props[k].strip().casefold() not in {"enforcing", "enabled", "yes", "true", "1"}:
+        if k in props and not re.fullmatch(r"(?:enforcing(?:\s*\(0\))?|enabled|yes|true|1)", props[k].strip(), re.I):
             raise ValueError("Device reports non-enforcing or unknown verity; relock blocked.")
     return commands[command]
+
+
+# Narrow experimental return-to-factory profile. These are reference hashes from
+# the studied package, NOT manufacturer authentication or a universal allowlist.
+AVR_CN_MANIFEST = "d574cf29f6f423225693d4f9791d51644d35ca44a0b27c4bd7877a8c3b34fd7e"
+AVR_CN_BUILD = "A171WWH.42-35-16"
+AVR_CN_CRITICAL = {
+    "gpt.bin": "50a89d5b7216512b03b659eceb5b9195e7cd7b9aca2e6d107d8ce1c3b1c24df5",
+    "bootloader.img": "c4239a955f6291aff4ddbc6906e3d16a572520ab815fab0a80a5f09abdb62af0",
+    "vbmeta.img": "3eda185f79406e99bdd6e5dd5084f803e1bbd21b21c69c9371c43cf2ab0816e3",
+    "vbmeta_system.img": "d73f6b21387886317d7abcd7f2dd3018fbfdad50e9cc7ea58d35a380db01feb5",
+    "boot.img": "6a8f5c91e199b844c4dc3dfc88accb99ffc2c0df9628f5ab86ea9fb6a92b04f3",
+    "init_boot.img": "2b71e1edf054e95ef4a322b480cfecaba3a063c78bb07021fe4604d2b5f4ded4",
+}
+AVR_CN_ORIGINAL = {"product": "avr", "sku": "XT2611-1", "cid": "0x000b", "ro.carrier": "retcn"}
+
+
+def avr_fingerprint_matches(fingerprint, variant, build=None):
+    parts = fingerprint.strip().split("/")
+    return (len(parts) >= 5 and parts[1].casefold() == variant
+            and parts[2].split(":")[0].casefold() == "avr"
+            and (build is None or parts[3].casefold() == build.casefold())
+            and fingerprint.endswith(":user/release-keys"))
+
+
+def avr_restore_identity(props, ril):
+    """Only the studied XT2611-1 512 GB Global -> original China profile."""
+    if props.get("ro.carrier", "").casefold() != "teleu":
+        raise ValueError("The restoration profile requires the source teleu channel.")
+    source = dict(AVR_CN_ORIGINAL, **{"ro.carrier": "teleu"})
+    relock_identity(props, source, "oem lock")
+    if not re.match(r"(?i)^SM8845(?:\s|$)", props.get("cpu", "").strip()):
+        raise ValueError("Restoration profile requires the studied SM8845 hardware.")
+    if not re.match(r"(?i)^512GB(?:\s|$)", props.get("ufs", "").strip()):
+        raise ValueError("Storage does not match the studied 512 GB UFS configuration.")
+    if not avr_fingerprint_matches(props.get("ro.build.fingerprint", ""), "avr_g"):
+        raise ValueError("Source Global AVR fingerprint not established.")
+    if any(type(ril.get(i)) is not int or not 0 <= ril[i] <= 5 for i in (0, 2)):
+        raise ValueError("RIL locations 0 and 2 must be readable and no higher than reference AVB index 5.")
+    return True
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def avr_restore_plan(manifest_hash, model, active, vb, legacy):
+    if manifest_hash != AVR_CN_MANIFEST or model.casefold() != "avr_cn" or vb != "normal" or legacy:
+        raise ValueError("Use the exact reference China flashfile, normal vbmeta and legacy skip OFF.")
+    if len(active) != 63 or sum(s["operation"] == "flash" for s in active) != 51:
+        raise ValueError("Complete 63-operation / 51-image reference sequence required.")
+    if any(s["operation"].startswith("reboot") for s in active):
+        raise ValueError("Reference restoration must remain in Fastboot after completion.")
+    if not {"userdata", "metadata"}.issubset({s["partition"] for s in active if s["operation"] == "erase"}):
+        raise ValueError("Reference restoration must include the stock data erase operations.")
+
+
+def rollback_warning(output):
+    return bool(re.search(r"(?im)anti[\s-]*rollback.{0,80}downgrade|rollback.{0,80}(?:downgrade|index.{0,30}(?:too low|lower))", output or ""))
+
+
+def avr_restored_target(props):
+    relock_identity(props, AVR_CN_ORIGINAL, "oem lock")
+    if not re.match(r"(?i)^SM8845(?:\s|$)", props.get("cpu", "").strip()) or not re.match(r"(?i)^512GB(?:\s|$)", props.get("ufs", "").strip()):
+        raise ValueError("Restored device hardware does not match the reference profile.")
+    if not avr_fingerprint_matches(props.get("ro.build.fingerprint", ""), "avr_cn", AVR_CN_BUILD):
+        raise ValueError("Restored China build fingerprint not established.")
+    if not any(re.fullmatch(r"enforcing(?:\s*\(0\))?", props.get(k, "").strip(), re.I)
+               for k in ("verity-state", "verity-mode", "verity", "ro.boot.veritymode")):
+        raise ValueError("Explicit enforcing verity is required for restoration relock.")
+    return True
 
 
 def direct_patch(props):
@@ -425,6 +500,7 @@ class MotoFlasherApp:
         self.loaded_xml = None
         self.last_device_props = {}
         self.relock_session_blocks = set()
+        self.restoration_receipts = {}
         self.device_ril = {}
         self._reconnect = None
         self._manual_profile = False
@@ -1221,6 +1297,7 @@ class MotoFlasherApp:
                     break
 
         if adb_serial:
+            receipt = self.restoration_receipts.get(adb_serial)
             _, prod = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "ro.product.device"], log_output=False, timeout=5)
             _, car = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "ro.carrier"], log_output=False, timeout=5)
             patch_rc, patch = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "ro.build.version.security_patch"], log_output=False, timeout=5)
@@ -1233,6 +1310,17 @@ class MotoFlasherApp:
                 self.device_patch_cache[adb_serial] = direct
                 self._save_patch_cache()
             bl_state = "UNLOCKED" if flash_locked.strip() == "0" else ("LOCKED" if flash_locked.strip() == "1" else "UNKNOWN")
+
+            if receipt is not None:
+                authorized = [line for line in out_adb.splitlines()[1:] if len(line.split()) >= 2 and line.split()[1] == "device"]
+                brc, boot = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "sys.boot_completed"], log_output=False, timeout=5)
+                frc, fingerprint = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "ro.build.fingerprint"], log_output=False, timeout=5)
+                receipt["boot_verified"] = (len(authorized) == 1 and brc == 0 and boot.strip() == "1"
+                    and frc == 0 and avr_fingerprint_matches(fingerprint.strip(), "avr_cn", AVR_CN_BUILD)
+                    and car.strip().casefold() == "retcn" and bl_state == "UNLOCKED")
+                if receipt["boot_verified"] and not receipt.get("boot_logged"):
+                    receipt["boot_logged"] = True
+                    self._log("Reference China restoration: Android boot and target carrier observed via ADB. Independent stock/rollback verification is still required before relock.", "info")
 
             device_key = f"ADB:{adb_serial}:{prod.strip()}"
             changed = device_key != self.last_logged_device_key
@@ -1450,7 +1538,7 @@ class MotoFlasherApp:
         self.fw_folder_var.set(str(fw_dir))
         self._log(f"Manifest product: {self.fw_model or 'Unknown'}", "info")
         # Auto-detect firmware carrier from folder/XML (underscore-safe so _TELEU_ matches)
-        detected_car = infer_carrier(fw_dir, raw_text)
+        detected_car = "retcn" if self.loaded_xml_hash == AVR_CN_MANIFEST else infer_carrier(fw_dir, raw_text)
         self.fw_carrier_var.set(f"FW Carrier: {detected_car or 'Unknown'}")
         self.carrier_select_var.set(detected_car)
         if detected_car:
@@ -1731,6 +1819,17 @@ class MotoFlasherApp:
         if not target:
             return
         fb, serial = target
+        receipt = self.restoration_receipts.get(serial)
+        if receipt is not None:
+            permitted = (["getvar", "all"], ["oem", "hw"], ["oem", "read_sv"], ["oem", "get_unlock_data"],
+                         ["reboot"], ["reboot-bootloader"], ["reboot", "bootloader"], ["reboot", "fastboot"],
+                         ["oem", "config", "carrier", "retcn"])
+            if fb_args not in permitted:
+                self.restoration_receipts.pop(serial, None)
+                self._log("Restoration receipt invalidated by another device operation.", "warn")
+            elif fb_args == ["oem", "config", "carrier", "retcn"]:
+                receipt["boot_verified"] = False
+                receipt["boot_logged"] = False
         self.quick_busy = True
         reboot = fb_args in (["reboot-bootloader"], ["reboot", "fastboot"], ["reboot", "bootloader"], ["reboot"])
         if reboot:
@@ -1801,8 +1900,9 @@ class MotoFlasherApp:
         if not target:
             return
         fb, serial = target
-        if serial in self.relock_session_blocks:
-            messagebox.showwarning("Relock blocked", "A live flash was attempted for this device in this session. Relock is a separate operation: first restore and verify exact original signed stock, boot Android successfully, then restart MotoFlasher and recheck identity.", parent=self.root)
+        receipt = self.restoration_receipts.get(serial)
+        if serial in self.relock_session_blocks and not (receipt and receipt.get("boot_verified")):
+            messagebox.showwarning("Relock blocked", "A live flash was attempted in this session. Only the complete reference original-China restoration followed by a verified ADB boot can qualify for same-session relock. Do not relock an incomplete, mixed or unverified flash.", parent=self.root)
             return
         command = self.relock_cmd_var.get()
         self.quick_busy = True
@@ -1840,9 +1940,13 @@ class MotoFlasherApp:
                     raise ValueError("Four original identity values are required.")
                 original = dict(zip(("product", "sku", "cid", "ro.carrier"), values))
                 args = relock_identity(props, original, command)
+                if receipt:
+                    avr_restored_target(props)
+                    if command != "oem lock":
+                        raise ValueError("The studied restoration uses oem lock only.")
                 answer = simpledialog.askstring("Confirm manual stock relock",
                     "This action can WIPE ALL USER DATA and permanently brick the device. MotoFlasher cannot verify installed signatures, rollback counters or factory identity independently.\n\n"
-                    "Only continue if the manufacturer supports the selected lock command, both bootable slots contain intact original-region signed stock, Android has booted successfully, rollback compatibility is independently verified, and you have a backup and recovery plan. Never relock after cross-region, mixed firmware or modified vbmeta.\n\n"
+                    "Only continue if the manufacturer supports the selected lock command, both bootable slots contain intact original-region signed stock, Android has booted successfully, rollback compatibility is independently verified, and you have a backup and recovery plan. Returning to independently verified original-region stock is distinct from relocking a converted non-original ROM. Never relock a non-original-region, mixed or modified-vbmeta ROM.\n\n"
                     "Type RELOCK to confirm these conditions and send exactly one lock command. Confirm on the phone only if appropriate.",
                     parent=self.root)
                 if answer != "RELOCK":
@@ -1860,12 +1964,24 @@ class MotoFlasherApp:
                     current = fresh()
                     if relock_identity(current, original, command) != args or not self._target_present(fb, serial):
                         raise ValueError("Relock conditions changed.")
+                    if receipt:
+                        avr_restored_target(current)
+                        if self.restoration_receipts.get(serial) is not receipt or not receipt.get("boot_verified"):
+                            raise ValueError("Restoration evidence changed.")
+                        self.restoration_receipts.pop(serial, None)
                     self.device_patch_cache.pop(serial, None)
                     self._save_patch_cache()
                     rc, _ = self._run_subprocess([fb, "-s", serial, *args], log_output=True, timeout=120)
                     if rc != 0:
                         raise RuntimeError("Lock command failed or timed out. Do not retry blindly; verify device state.")
-                    self._log("Lock command returned OKAY. Verify actual lock state and boot outcome; success is not established.", "warn")
+                    if self._target_present(fb, serial):
+                        state_rc, state_out = self._run_subprocess([fb, "-s", serial, "getvar", "all"], log_output=False, timeout=8)
+                        if state_rc == 0 and bootloader_state(normalized_props(state_out)) == "LOCKED":
+                            self._log("Device explicitly reports LOCKED. Android boot after locking is not verified.", "warn")
+                        else:
+                            self._log("Lock command returned OKAY; actual lock state is not established.", "warn")
+                    else:
+                        self._log("Lock command returned OKAY; device disconnected, verify lock and boot manually.", "warn")
                     self.root.after(0, self._set_offline)
                 except Exception as exc:
                     self.root.after(0, lambda exc=exc: fail(exc))
@@ -1916,6 +2032,8 @@ class MotoFlasherApp:
         vb = self.vbmeta_mode_var.get()
         legacy = self.arb_safe_var.get()
         service = "servicefile" in self.loaded_xml.name.lower()
+        restoration = (not is_dry and not legacy and self.loaded_xml_hash == AVR_CN_MANIFEST
+                       and self.device_carrier.casefold() == "teleu")
         try:
             if hashlib.sha256(self.loaded_xml.read_text(encoding="utf-8-sig").encode("utf-8")).hexdigest() != self.loaded_xml_hash:
                 raise ValueError("XML changed after loading. Reload it before proceeding.")
@@ -1933,6 +2051,12 @@ class MotoFlasherApp:
                         raise ValueError("Experimental downgrade requires a full flashfile with userdata erase; back up first.")
                     if vb not in ("normal", "skip", "disable_verity"):
                         raise ValueError("Unknown vbmeta mode.")
+                elif restoration:
+                    avr_restore_plan(self.loaded_xml_hash, self.fw_model, active, vb, legacy)
+                    avr_restore_identity(self.last_device_props, self.device_ril)
+                    # Only the pinned alias may bypass the strict exact-product check.
+                    flash_preflight(self.device_sec_patch, self.fw_patch_var.get(), self.device_patch_source,
+                                    self.fw_patch_source, "avr_cn", self.fw_model, vb, False)
                 else:
                     flash_preflight(self.device_sec_patch, self.fw_patch_var.get(), self.device_patch_source,
                                     self.fw_patch_source, self.device_codename, self.fw_model, vb, False)
@@ -1966,6 +2090,12 @@ class MotoFlasherApp:
                         "This is the Gemini-style partial flash, NOT a verified downgrade. It can fail rollback, signature, boot, radio or partition checks and brick the phone. It WILL erase user data. "
                         "Manufacturer cleanup steps may erase device configuration; radio bundles may erase modem data. Modified vbmeta reduces verified boot protection. Do not relock or take OTA updates after a mixed flash. Have exact recovery firmware and backups ready.\n\n"
                         "Type EXPERIMENTAL to accept these risks:", parent=self.root) == "EXPERIMENTAL"
+                elif restoration:
+                    confirmed = simpledialog.askstring("Experimental original-region AVR restoration",
+                        "Reference workflow: XT2611-1, 512 GB, Global teleu to original China retcn, Android 17 A171WWH.42-35-16. Full stock flash, all data erased.\n\n"
+                        "Use ONLY if independent factory records establish this device originally shipped as China retcn, with the exact SKU/CID and hardware. Confirm firmware authenticity, full rollback compatibility (two checked RIL counters are not all counters), GPT/storage compatibility and recovery access. The reference package hashes are not manufacturer authentication.\n\n"
+                        "After flashing, remain in Fastboot, configure retcn, verify a successful Android boot with ADB and return to bootloader before considering manual relock. No automatic relock. Type RESTORE CN to proceed:",
+                        parent=self.root) == "RESTORE CN"
                 else:
                     confirmed = messagebox.askyesno("Confirm stock firmware flash",
                         f"Device: {serial} ({self.device_codename})\nManifest: {self.loaded_xml.name}\n\n"
@@ -1982,7 +2112,8 @@ class MotoFlasherApp:
         self.progress_bar["value"] = 0
         if not is_dry:
             self.relock_session_blocks.add(serial)
-        plan = (active, is_dry, folder, fb, serial, vb, self.device_codename, legacy, self.fw_model)
+            self.restoration_receipts.pop(serial, None)
+        plan = (active, is_dry, folder, fb, serial, vb, self.device_codename, legacy, self.fw_model, restoration)
         threading.Thread(target=self._flash_worker, args=plan, daemon=True).start()
 
     def abort_flash_sequence(self) -> None:
@@ -2000,7 +2131,7 @@ class MotoFlasherApp:
                 h.update(chunk)
         return h.hexdigest().lower() == expected_md5.lower()
 
-    def _flash_worker(self, active_steps, is_dry, fw_dir, fb, serial, vb_mode, product, legacy=False, model="") -> None:
+    def _flash_worker(self, active_steps, is_dry, fw_dir, fb, serial, vb_mode, product, legacy=False, model="", restoration=False) -> None:
         total = len(active_steps)
         started = time.monotonic()
         def status(step, value):
@@ -2014,6 +2145,12 @@ class MotoFlasherApp:
         result = "Failed"
         try:
             commands = []
+            if restoration:
+                if is_dry or legacy or vb_mode != "normal":
+                    raise ValueError("Invalid restoration execution mode.")
+                for name, expected in AVR_CN_CRITICAL.items():
+                    if sha256_file(safe_image_path(fw_dir, name)) != expected:
+                        raise ValueError(f"Reference SHA-256 mismatch: {name}")
             if not is_dry and vb_mode != "normal" and not legacy:
                 raise ValueError("Modified vbmeta requires explicit legacy mode.")
             if legacy and any(legacy_skip_reason(step, vb_mode) for step in active_steps):
@@ -2045,6 +2182,15 @@ class MotoFlasherApp:
                     if fresh.get("product", "").casefold() != product.casefold():
                         raise ValueError("Fresh legacy product check failed.")
                     legacy_preflight(fresh, model)
+                if restoration:
+                    rc, out = self._run_subprocess([fb, "-s", serial, "getvar", "all"], log_output=False, timeout=8)
+                    if rc != 0:
+                        raise ValueError("Fresh restoration identity unavailable.")
+                    fresh = normalized_props(out)
+                    rc, out = self._run_subprocess([fb, "-s", serial, "oem", "read_sv"], log_output=False, timeout=5)
+                    if rc != 0:
+                        raise ValueError("Fresh restoration rollback counters unavailable.")
+                    avr_restore_identity(fresh, parse_ril(out))
             if not is_dry:
                 self.device_patch_cache.pop(serial, None)
                 self._save_patch_cache()
@@ -2066,8 +2212,16 @@ class MotoFlasherApp:
                     if self.abort_requested:
                         result = "Aborted (between steps)"
                         return
+                    if restoration and step["operation"] == "flash" and step["filename"] in AVR_CN_CRITICAL:
+                        if sha256_file(Path(args[-1])) != AVR_CN_CRITICAL[step["filename"]]:
+                            raise ValueError("Reference critical image changed after preflight.")
                     status(step, "Flashing...")
-                    rc, _ = self._run_subprocess(cmd, log_output=True, timeout=600)
+                    rc, output = self._run_subprocess(cmd, log_output=True, timeout=600)
+                    if rollback_warning(output):
+                        self._log("Anti-rollback downgrade warning: relock is not permitted for this sequence.", "warn")
+                        if restoration:
+                            status(step, "FAILED (rollback warning)")
+                            raise RuntimeError("Reference restoration stopped on rollback warning; do not relock.")
                     if rc != 0:
                         status(step, "FAILED")
                         raise RuntimeError(f"Stopped at step #{step['num']}; check device state before retrying.")
@@ -2090,6 +2244,11 @@ class MotoFlasherApp:
                     status(step, "OKAY")
                 pct = int(idx * 100 / total)
                 self.root.after(0, lambda p=pct, i=idx: (self.progress_bar.configure(value=p), self.progress_pct_var.set(f"Step {i}/{total} ({p}%)")))
+            if restoration:
+                if self.abort_requested or not self._target_present(fb, serial):
+                    raise ValueError("Restoration completion or target connection could not be established.")
+                self.restoration_receipts[serial] = {"boot_verified": False, "boot_logged": False}
+                self._log("Reference XML commands completed. Remain in Fastboot; apply retcn, boot Android, refresh ADB, then return to bootloader before manual relock. This is not proof of safe boot or firmware authenticity.", "warn")
             result = ("Dry-run complete" if is_dry else "Commands completed") + f" ({time.monotonic()-started:.1f}s)"
         except Exception as exc:
             self._log(str(exc), "error")

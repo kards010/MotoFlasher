@@ -406,6 +406,65 @@ class RelockPreflightTests(unittest.TestCase):
         app.dry_run_var.get.return_value = False
         app._quick_target.return_value = ("fastboot", "TEST")
         app.relock_session_blocks = {"TEST"}
+        app.restoration_receipts = {}
+        with patch.object(m.messagebox, "showwarning"):
+            m.MotoFlasherApp.safe_relock_bootloader(app)
+        app._run_subprocess.assert_not_called()
+
+
+class AvrRestorationTests(unittest.TestCase):
+    def setUp(self):
+        self.source = dict(m.AVR_CN_ORIGINAL, **{"ro.carrier": "teleu", "cpu": "SM8845 1.0",
+            "ufs": "512GB vendor", "securestate": "flashing_unlocked:SDP", "is-userspace": "no",
+            "verity-state": "enforcing (0)", "ro.build.fingerprint": "motorola/avr_g/avr:16/BUILD/inc:user/release-keys"})
+        self.steps = [step(md5="a" * 32) for _ in range(51)] + [step("erase", "userdata", ""), step("erase", "metadata", "")] + [step("oem", "", "", "fb_mode_clear") for _ in range(10)]
+
+    def test_reference_source_identity(self):
+        self.assertTrue(m.avr_restore_identity(self.source, {0: 2, 2: 2}))
+        self.assertTrue(m.avr_restore_identity(self.source, {0: 5, 2: 5}))
+
+    def test_reject_unverified_source(self):
+        for changes in ({"sku": "XT2611-3"}, {"ufs": "256GB vendor"}, {"cpu": "MT6989"},
+                        {"cid": "0x0032"}, {"ro.carrier": "retcn"}, {"is-userspace": "yes"},
+                        {"ro.build.fingerprint": "unknown"}, {"securestate": "locked"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                m.avr_restore_identity(dict(self.source, **changes), {0: 2, 2: 2})
+
+    def test_reject_missing_or_higher_rollback(self):
+        for ril in ({}, {0: 2}, {0: 6, 2: 5}, {0: 5, 2: 6}):
+            with self.subTest(ril=ril), self.assertRaises(ValueError):
+                m.avr_restore_identity(self.source, ril)
+
+    def test_reference_plan(self):
+        m.avr_restore_plan(m.AVR_CN_MANIFEST, "avr_cn", self.steps, "normal", False)
+        for args in (("other", "avr_cn", self.steps, "normal", False),
+                     (m.AVR_CN_MANIFEST, "avr_g", self.steps, "normal", False),
+                     (m.AVR_CN_MANIFEST, "avr_cn", self.steps[:-1], "normal", False),
+                     (m.AVR_CN_MANIFEST, "avr_cn", self.steps, "skip", False),
+                     (m.AVR_CN_MANIFEST, "avr_cn", self.steps, "normal", True)):
+            with self.subTest(args=args[:2]), self.assertRaises(ValueError):
+                m.avr_restore_plan(*args)
+
+    def test_reference_target_requires_build_region_and_verity(self):
+        target = dict(self.source, **{"ro.carrier": "retcn", "ro.build.fingerprint":
+            f"Lenovo/avr_cn/avr:17/{m.AVR_CN_BUILD}/inc:user/release-keys"})
+        self.assertTrue(m.avr_restored_target(target))
+        for change in ({"ro.carrier": "teleu"}, {"ro.build.fingerprint": "unknown"},
+                       {"verity-state": "disabled"}, {"verity-state": ""}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                m.avr_restored_target(dict(target, **change))
+
+    def test_rollback_warning_even_when_okay(self):
+        self.assertTrue(m.rollback_warning("(bootloader) WARNING: vbmeta_a anti rollback downgrade, 2 vs 5\nOKAY"))
+        self.assertTrue(m.rollback_warning("WARNING: anti-rollback downgrade"))
+        self.assertFalse(m.rollback_warning("Writing 'vbmeta_a' OKAY"))
+
+    def test_receipt_needs_boot(self):
+        app = Mock()
+        app.dry_run_var.get.return_value = False
+        app._quick_target.return_value = ("fastboot", "TEST")
+        app.relock_session_blocks = {"TEST"}
+        app.restoration_receipts = {"TEST": {"boot_verified": False}}
         with patch.object(m.messagebox, "showwarning"):
             m.MotoFlasherApp.safe_relock_bootloader(app)
         app._run_subprocess.assert_not_called()
