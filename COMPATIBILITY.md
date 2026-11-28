@@ -1,6 +1,6 @@
 # Device and firmware compatibility
 
-**Scope: v1.2.2 public beta; v1.2.3-dev experimental restoration update**
+**Scope: v1.2.2 public beta; v1.2.3-dev.5 experimental development and one-device hardware report**
 
 MotoFlasher implements Motorola-style Fastboot XML firmware workflows. Some Lenovo phones share this firmware architecture; many others do not. A Qualcomm chipset, a working Fastboot connection, or a similar model name alone does not establish flashing compatibility.
 
@@ -44,6 +44,12 @@ These links are for device identification and firmware-format research, not endo
 - [Legion Y70 2022 QFIL package documentation](https://droidwin.com/how-to-unbrick-lenovo-legion-y70-via-qfil/)
 - [Legion Y90 QPST package listing](https://romdevelopers.com/index.php?a=downloads&b=folder&id=47979)
 - [Legion Phone Duel 2 QPST package listing](https://romdevelopers.com/index.php?a=downloads&b=folder&id=48065)
+
+## Verified-on-one-device report (2026-11-28)
+
+**Legion Y70 2026 / XT2611-1 / avr, PRC, CID 0x000B, 512 GB:** The tester completed China-to-Global A171WWH.15-43 flashing, later the exact Global-to-Global full XML flash, and issued `fastboot oem lock` **manually in CMD**. Bootloader returned `Bootloader is now locked`. After boot, Android reported `ro.boot.flash.locked=1`, Verified Boot `green`, the expected `avr_g` fingerprint, and `teleu` carrier. All nine reported functional checks passed (calls, mobile data, Wi-Fi/Bluetooth, front/rear cameras, biometrics, GPS, Google services, charging/audio, and stability). **No OTA or slot B testing.** This is a user-reported sample, not a general approval for cross-region relock, other CIDs, or other devices. The software's manual lock flow did not issue the successful hardware lock.
+
+In v1.2.3-dev.5, **manual Qualcomm lock is user-directed without firmware/region/rollback/CID/session restrictions**, unlike flashing preflight. MediaTek and unidentifiable chipsets remain blocked; device targeting and typed confirmation remain. Verify Locked Boot (ADB) provides a read-only local report, not proof of future boot or universal trust.
 
 ## What v1.2.2 checks, and what it does not
 

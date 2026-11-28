@@ -19,8 +19,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.4 - Motorola & Selected Lenovo Fastboot Utility"
-VERSION = "1.2.3-dev.4"
+APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.5 - Motorola & Selected Lenovo Fastboot Utility"
+VERSION = "1.2.3-dev.5"
 
 ARB_PROTECTED_PARTITIONS = {
     "partition",
@@ -544,6 +544,54 @@ def avr_global_relock_target(props, ril, super_size, receipt, command):
     return ("oem", "lock")
 
 
+def manual_lock_action(props, command):
+    """Deliberately non-restrictive manual lock; deny MediaTek or unknown chipset.
+
+    No region, build, CID, RIL, partition, firmware, or session receipt checks.
+    Keep only platform exclusion and correct bootloader-mode/command targeting.
+    """
+    commands = {"oem lock": ("oem", "lock"), "flashing lock": ("flashing", "lock")}
+    if command not in commands:
+        raise ValueError("Select a supported manual lock command.")
+    if props.get("is-userspace", "").strip().casefold() != "no":
+        raise ValueError("Use bootloader Fastboot, not userspace Fastbootd or an unknown mode.")
+    hw = " ".join(props.get(k, "") for k in
+                  ("cpu", "chipset", "processor", "platform", "soc", "ro.board.platform", "ro.hardware")).casefold()
+    if re.search(r"mediatek|dimensity|helio|\bmt[0-9]{4}", hw):
+        raise ValueError("MediaTek manual bootloader locking is disabled.")
+    if not re.search(r"qualcomm|snapdragon|\b(?:sm|msm|sdm)[0-9]{4}", hw):
+        raise ValueError("Chipset unverified: cannot exclude MediaTek, so no lock command was sent.")
+    if bootloader_state(props) == "LOCKED":
+        raise ValueError("Bootloader already reports locked; no lock command needed.")
+    return commands[command]
+
+
+def locked_boot_report(props):
+    """Sanitized, read-only property summary; does not attest manufacturer trust."""
+    keys = ("sys.boot_completed", "ro.boot.flash.locked", "ro.boot.verifiedbootstate",
+            "ro.build.fingerprint", "ro.carrier", "ro.boot.slot_suffix")
+    values = {}
+    for key in keys:
+        val = str(props.get(key, "")).strip()
+        values[key] = val[:180] if re.fullmatch(r"[A-Za-z0-9_./:-]{0,180}", val) else "INVALID"
+    booted = values["sys.boot_completed"] == "1"
+    locked = values["ro.boot.flash.locked"] == "1"
+    green = values["ro.boot.verifiedbootstate"].casefold() == "green"
+    matched = (avr_fingerprint_matches(values["ro.build.fingerprint"], "avr_g", AVR_GLOBAL_BUILD)
+               and values["ro.carrier"].casefold() == "teleu")
+    status = ("PASS: Android reports booted, locked and green Verified Boot"
+              if booted and locked and green else "NOT VERIFIED: see property values")
+    target = "MATCH: studied Global A171WWH.15-43 / teleu" if matched else "NOT MATCHED: exact Global reference"
+    return "\n".join((
+        "MotoFlasher by Kards — Read-only Locked-Boot Verification",
+        f"Result: {status}", f"Reference: {target}",
+        *[f"{key}: {values[key] or '(empty)'}" for key in keys],
+        "",
+        "This is an Android property report, not a manufacturer signature attestation.",
+        "A single successful locked boot does not verify slot B, OTA, or other devices."
+    ))
+
+
 def direct_patch(props):
     for key in ("ro.build.version.security_patch", "security-patch", "version-security-patch", "system-security-patch"):
         value = props.get(key, "")
@@ -739,7 +787,7 @@ class MotoFlasherApp:
         self._init_ui()
         self._update_prereq_badges()
 
-        self._log(f"MotoFlasher by Kards v{VERSION} initialized (AVR regional conversion / experimental Global relock).", "info")
+        self._log(f"MotoFlasher by Kards v{VERSION} initialized (AVR regional flashing / manual Qualcomm lock / locked-boot ADB verification).", "info")
         self._log(f"Session Log: {self.session_log_path}", "info")
         self._log(f"Fastboot: {self.fastboot_path}", "info")
         self._log(
@@ -1111,7 +1159,8 @@ class MotoFlasherApp:
             state="readonly",
             font=("Consolas", 9),
         ).pack(side="left")
-        ttk.Button(r3_bot, text="Check / Relock...", command=self.safe_relock_bootloader).pack(side="right")
+        ttk.Button(r3_bot, text="Manual Lock...", command=self.safe_relock_bootloader).pack(side="right")
+        ttk.Button(r3_bot, text="Verify Locked Boot (ADB)", command=self.verify_locked_boot).pack(side="right", padx=(0, 6))
 
         # 4. Carrier Channel Configuration (ro.carrier)
         sec4 = ttk.LabelFrame(right_col, text="4. Carrier Channel Configuration (ro.carrier)", padding=8)
@@ -2095,136 +2144,130 @@ class MotoFlasherApp:
 
     def safe_relock_bootloader(self) -> None:
         if self.dry_run_var.get():
-            messagebox.showinfo("Dry-Run enabled", "No relock command was sent. Disable Dry-Run only after independent stock compatibility verification.", parent=self.root)
+            messagebox.showinfo("Dry-Run enabled", "No lock command sent. Disable Dry-Run to request a manually confirmed lock.", parent=self.root)
             return
         target = self._quick_target()
         if not target:
             return
         fb, serial = target
-        receipt = self.restoration_receipts.get(serial)
-        if serial in self.relock_session_blocks and not (receipt and receipt.get("boot_verified")):
-            messagebox.showwarning("Relock blocked", "A live flash was attempted in this session without a completed reference conversion and verified ADB boot. An incomplete flash cannot qualify for relock. Boot the exact Global build and refresh ADB after the full sequence completes.", parent=self.root)
-            return
         command = self.relock_cmd_var.get()
-        global_profile = global_relock_receipt_valid(receipt)
         self.quick_busy = True
-        def fail(exc):
-            self._log(f"Relock canceled or result uncertain: {exc}", "error")
-            messagebox.showwarning("Relock not confirmed", str(exc), parent=self.root)
+
         def fresh():
             if not self._target_present(fb, serial):
-                raise ValueError("Fastboot target changed or is not unique.")
+                raise ValueError("Exactly one original Fastboot target must remain connected.")
             rc, out = self._run_subprocess([fb, "-s", serial, "getvar", "all"], log_output=False, timeout=8)
             if rc != 0:
-                raise ValueError("Fresh device identity could not be read.")
+                raise ValueError("Unable to read fresh bootloader information for MediaTek exclusion.")
             props = normalized_props(out)
             rc, out = self._run_subprocess([fb, "-s", serial, "getvar", "is-userspace"], log_output=False, timeout=5)
             if rc != 0:
-                raise ValueError("Bootloader Fastboot mode could not be confirmed.")
+                raise ValueError("Unable to establish bootloader Fastboot mode.")
             props["is-userspace"] = normalized_props(out).get("is-userspace", "")
             rc, out = self._run_subprocess([fb, "-s", serial, "oem", "hw"], log_output=False, timeout=5)
             if rc == 0:
                 for key, value in normalized_props(out).items():
-                    if key not in props or props[key].casefold() in ("unknown", "n/a", "none"):
+                    if not props.get(key) or props[key].casefold() in ("unknown", "n/a", "none"):
                         props[key] = value
-            if global_profile:
-                rc, out = self._run_subprocess([fb, "-s", serial, "oem", "read_sv"], log_output=False, timeout=5)
-                if rc != 0:
-                    raise ValueError("Fresh Global rollback telemetry unavailable.")
-                ril = parse_ril(out)
-                rc, out = self._run_subprocess([fb, "-s", serial, "getvar", "partition-size:super"], log_output=False, timeout=5)
-                if rc != 0:
-                    raise ValueError("Fresh Global super capacity unavailable.")
-                avr_global_relock_target(props, ril, fastboot_numeric(out, "partition-size:super"), receipt, command)
-            return props
-        def confirm(props):
-            try:
-                if global_profile:
-                    # Exact hardware identity is checked again using Fastboot.
-                    # Fresh ADB boot evidence does not attest flash completion or manufacturer trust.
-                    original = dict(AVR_CN_ORIGINAL, **{"ro.carrier": "teleu"})
-                    args = relock_identity(props, original, command)
-                    answer = simpledialog.askstring("EXPERIMENTAL Global relock — severe brick risk",
-                        "XT2611-1 PRC hardware running non-original Global A171WWH.15-43. This is NOT a verified safe relock. CID mismatch and low-level firmware trust remain unresolved. Android booting unlocked does not prove locked bootability. Relock may erase all data and permanently brick this phone; recovery may require authorized service.\n\n"
-                        "Even if this app observed the Global ROM booting via ADB, it cannot establish signed image trust, other-slot integrity or locked-boot compatibility. Proceed ONLY if independently verified manufacturer lock policy for this exact hardware/CID, signed firmware on BOTH slots, stock vbmeta, rollback safety, and backup/recovery access. Do not use if unknown. No pre-erase, auto-reboot or retry.\n\n"
-                        "Type EXPERIMENTAL GLOBAL RELOCK to explicitly accept the risk and request one oem lock command:", parent=self.root)
-                    accepted = answer == "EXPERIMENTAL GLOBAL RELOCK"
-                else:
-                    accepted = False
-                if not global_profile:
-                    # Original identity must come from an independent pre-conversion record.
-                    raw = simpledialog.askstring("Original factory identity",
-                        "Enter ORIGINAL factory product, SKU, CID and software carrier from a trusted pre-flash record, separated by commas. Do not copy current converted values. This original-stock path does not support cross-region relock. Cancel if unsure.",
-                        parent=self.root)
-                    if raw is None:
-                        self._finish_quick_command()
-                        return
-                    values = [v.strip() for v in raw.split(",")]
-                    if len(values) != 4:
-                        raise ValueError("Four original identity values are required.")
-                    original = dict(zip(("product", "sku", "cid", "ro.carrier"), values))
-                    reject_nonoriginal_avr_relock(props)
-                    args = relock_identity(props, original, command)
-                    if receipt:
-                        avr_restored_target(props)
-                        if command != "oem lock":
-                            raise ValueError("The studied restoration uses oem lock only.")
-                    answer = simpledialog.askstring("Confirm manual stock relock",
-                        "This action can WIPE ALL USER DATA and permanently brick the device. MotoFlasher cannot verify installed signatures, rollback counters or factory identity independently.\n\n"
-                        "Only continue if the manufacturer supports the selected lock command, both bootable slots contain intact original-region signed stock, Android has booted successfully, rollback compatibility is independently verified, and you have a backup and recovery plan. Returning to independently verified original-region stock is distinct from relocking a converted non-original ROM. Never relock a non-original-region, mixed or modified-vbmeta ROM.\n\n"
-                        "Type RELOCK to confirm these conditions and send exactly one lock command. Confirm on the phone only if appropriate.",
-                        parent=self.root)
-                    accepted = answer == "RELOCK"
-                if not accepted:
-                    self._finish_quick_command()
-                    return
-            except Exception as exc:
-                try:
-                    fail(exc)
-                finally:
-                    self._finish_quick_command()
+            args = manual_lock_action(props, command)
+            return props, args
+
+        def fail(exc):
+            self._log(f"Manual bootloader lock not sent or uncertain: {exc}", "error")
+            messagebox.showwarning("Manual lock not completed", str(exc), parent=self.root)
+
+        def confirm(args):
+            warning = (
+                "MANUAL BOOTLOADER LOCK — PERMANENT BRICK / DATA LOSS RISK\n\n"
+                "This version does NOT require a matching firmware region, CID, build, "
+                "rollback values, partitions, ADB boot record, or same-session flash history "
+                "before manually sending a lock command. It only excludes MediaTek/unknown "
+                "chipsets and checks the selected Fastboot device and command.\n\n"
+                "The previously reported success on one XT2611-1 does not establish "
+                "compatibility on other firmware or devices. Cross-region, modified, "
+                "incomplete or mixed firmware can become permanently unbootable after lock. "
+                "User data may be wiped and ordinary Fastboot recovery may become impossible.\n\n"
+                "Proceed only after checking the full firmware and a recovery plan yourself. "
+                "No automatic erase, retry or reboot. Exactly one lock command will be sent.\n\n"
+                "Type LOCK BOOTLOADER to confirm:"
+            )
+            accepted = simpledialog.askstring("Confirm manual bootloader lock", warning,
+                                               parent=self.root) == "LOCK BOOTLOADER"
+            if not accepted:
+                self._finish_quick_command()
                 return
+
             def execute():
                 try:
-                    # Repeat all device checks after the human confirmation.
-                    current = fresh()
-                    if not global_profile:
-                        reject_nonoriginal_avr_relock(current)
-                    if relock_identity(current, original, command) != args or not self._target_present(fb, serial):
-                        raise ValueError("Relock conditions changed.")
-                    if receipt:
-                        if not global_profile:
-                            avr_restored_target(current)
-                        if self.restoration_receipts.get(serial) is not receipt or not receipt.get("boot_verified"):
-                            raise ValueError("Restoration evidence changed.")
-                        self.restoration_receipts.pop(serial, None)
-                    self.device_patch_cache.pop(serial, None)
-                    self._save_patch_cache()
+                    # One final platform and device check, but no firmware/session gate.
+                    _, fresh_args = fresh()
+                    if fresh_args != args or not self._target_present(fb, serial):
+                        raise ValueError("Selected device or command changed before execution.")
                     rc, _ = self._run_subprocess([fb, "-s", serial, *args], log_output=True, timeout=120)
                     if rc != 0:
-                        raise RuntimeError("Lock command failed or timed out. Do not retry blindly; verify device state.")
-                    if self._target_present(fb, serial):
-                        state_rc, state_out = self._run_subprocess([fb, "-s", serial, "getvar", "all"], log_output=False, timeout=8)
-                        if state_rc == 0 and bootloader_state(normalized_props(state_out)) == "LOCKED":
-                            self._log("Device explicitly reports LOCKED. Android boot after locking is not verified.", "warn")
-                        else:
-                            self._log("Lock command returned OKAY; actual lock state is not established.", "warn")
-                    else:
-                        self._log("Lock command returned OKAY; device disconnected, verify lock and boot manually.", "warn")
+                        raise RuntimeError("Lock command failed or timed out. Inspect device state before any retry.")
+                    self.restoration_receipts.pop(serial, None)
+                    self._log("Manual lock command returned OKAY. Boot Android and select Verify Locked Boot (ADB) to establish the actual locked boot state.", "warn")
                     self.root.after(0, self._set_offline)
                 except Exception as exc:
                     self.root.after(0, lambda exc=exc: fail(exc))
                 finally:
                     self.root.after(0, self._finish_quick_command)
+
             threading.Thread(target=execute, daemon=True).start()
+
         def check():
             try:
-                props = fresh()
-                self.root.after(0, lambda: confirm(props))
+                _, args = fresh()
+                self._log("Qualcomm bootloader Fastboot detected; manual lock available without firmware or session gating. Device compatibility is NOT certified.", "warn")
+                self.root.after(0, lambda: confirm(args))
             except Exception as exc:
                 self.root.after(0, lambda exc=exc: fail(exc))
                 self.root.after(0, self._finish_quick_command)
+
         threading.Thread(target=check, daemon=True).start()
+
+    def verify_locked_boot(self) -> None:
+        """Only ADB getprop reads; never sends lock, flash, reboot or erase."""
+        if self.quick_busy or self.is_flashing or self.refresh_busy:
+            messagebox.showinfo("Device busy", "Finish the running device operation first.", parent=self.root)
+            return
+        self.quick_busy = True
+        adb = self.adb_path
+
+        def worker():
+            try:
+                rc, devices = self._run_subprocess([adb, "devices"], log_output=False, timeout=6)
+                if rc != 0:
+                    raise ValueError("ADB device list unavailable.")
+                states = [(parts[0], parts[1]) for line in devices.splitlines()
+                          if len(parts := line.strip().split()) >= 2
+                          and parts[1] in ("device", "unauthorized", "offline", "recovery", "sideload")]
+                if len(states) != 1 or states[0][1] != "device":
+                    raise ValueError("Connect exactly one authorized Android ADB device (not Fastboot).")
+                serial = states[0][0]
+                props = {}
+                for key in ("sys.boot_completed", "ro.boot.flash.locked", "ro.boot.verifiedbootstate",
+                            "ro.build.fingerprint", "ro.carrier", "ro.boot.slot_suffix"):
+                    rc, value = self._run_subprocess([adb, "-s", serial, "shell", "getprop", key],
+                                                     log_output=False, timeout=6)
+                    if rc != 0:
+                        raise ValueError(f"Could not read {key}.")
+                    props[key] = value.strip()
+                report = locked_boot_report(props)
+                path = self.logs_dir / ("LockedBootVerification_" + datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + ".txt")
+                path.write_text(report + "\n", encoding="utf-8")
+                self._log(f"Read-only locked-boot report saved locally: {path.name}", "success")
+                self.root.after(0, lambda report=report: messagebox.showinfo(
+                    "Read-only locked-boot verification", report, parent=self.root))
+            except (OSError, ValueError) as exc:
+                self._log(f"Read-only locked-boot verification unavailable: {exc}", "warn")
+                self.root.after(0, lambda exc=exc: messagebox.showwarning(
+                    "Locked-boot report unavailable", str(exc), parent=self.root))
+            finally:
+                self.root.after(0, self._finish_quick_command)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def apply_carrier_channel(self) -> None:
         channel = self.carrier_select_var.get().strip()
@@ -2653,7 +2696,7 @@ class MotoFlasherApp:
     def show_about_dialog(self) -> None:
         messagebox.showinfo(
             "About MotoFlasher by Kards",
-            f"MotoFlasher by Kards v{VERSION}\nMotorola & selected Lenovo Fastboot Utility\n\nManual stock relock and exact-reference experimental AVR Global relock; other cross-region relock unsupported. Includes experimental legacy Safe Skip, conservative stock preflight and MD5 validation. Patch screening is not rollback verification.",
+            f"MotoFlasher by Kards v{VERSION}\nMotorola & selected Lenovo Fastboot Utility\n\nManual bootloader locking is user-directed on confirmed Qualcomm hardware, without cross-region/CID/firmware or session restrictions; MediaTek/unknown chipset is blocked. Adds read-only locked-boot ADB verification. Flashing still uses conservative preflight and checksums. Manual relocking can irreversibly brick a device.",
             parent=self.root,
         )
 

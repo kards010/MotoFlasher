@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3-dev.5 — Manual Qualcomm relock and read-only verification (unreleased)
+
+- Manual lock no longer checks firmware region, original carrier, CID, build fingerprint, RIL, super partition, prior flash, or an ADB boot receipt. It excludes MediaTek/unknown chipset, requires bootloader Fastboot and one selected device, and retains typed risk confirmation. No automatic lock/reboot/erase/retry; **increased brick risk** compared with earlier development builds.
+- Add a read-only authorized-ADB locked-boot report for boot_completed, locked state, Verified Boot color, reference Global fingerprint, carrier and slot. Save sanitized local report without personal device identifiers.
+- Document a 2026-11-28 user-reported XT2611-1 locked green Global boot and all nine function checks passed; OTA, slot B and other devices remain unverified. Add offline tests.
+
 ## 1.2.3-dev.4 — Exact already-Global AVR stock reflashing (unreleased)
 
 - Recognize Fastboot product `avr` versus XML phone_model `avr_g` only for the pinned A171WWH.15-43 full Global XML on an already-Global XT2611-1. Verify exact source build, Global bootloader, teleu, unlocked Qualcomm identity, PRC radio, rollback telemetry, 20 GiB super, enforcing verity, normal vbmeta, and all reference files. Recheck freshly before writing.

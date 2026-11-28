@@ -366,6 +366,50 @@ class StockXMLRevisionTests(unittest.TestCase):
                     self.assertIn('Failed', app._finish_flash.call_args.args[0])
 
 
+class ManualLockDev5Tests(unittest.TestCase):
+    def setUp(self):
+        self.props = {"cpu": "SM8845 1.0", "is-userspace": "no",
+                      "securestate": "flashing_unlocked:SDP",
+                      "product": "avr", "cid": "0x000b",
+                      "ro.carrier": "teleu",
+                      "ro.build.fingerprint": "motorola/avr_g/avr:17/A171WWH.15-43/inc:user/release-keys"}
+
+    def test_qualcomm_lock_without_firmware_or_session_evidence(self):
+        self.assertEqual(m.manual_lock_action(self.props, "oem lock"), ("oem", "lock"))
+        self.assertEqual(m.manual_lock_action(self.props, "flashing lock"), ("flashing", "lock"))
+        different = dict(self.props, product="other", cid="0x9876", **{
+            "ro.carrier": "other", "ro.build.fingerprint": "modified"})
+        self.assertEqual(m.manual_lock_action(different, "oem lock"), ("oem", "lock"))
+
+    def test_mediatek_unknown_and_mode_exclusion(self):
+        for cpu in ("MT6989", "MediaTek Dimensity 9300", "Qualcomm MT6893", "", "unknown"):
+            with self.subTest(cpu=cpu), self.assertRaises(ValueError):
+                m.manual_lock_action(dict(self.props, cpu=cpu), "oem lock")
+        with self.assertRaises(ValueError):
+            m.manual_lock_action(dict(self.props, **{"is-userspace": "yes"}), "oem lock")
+        with self.assertRaises(ValueError):
+            m.manual_lock_action(self.props, "oem unlock")
+        with self.assertRaises(ValueError):
+            m.manual_lock_action(dict(self.props, securestate="flashing_locked:SDP"), "oem lock")
+
+    def test_locked_boot_reference_report(self):
+        data = {"sys.boot_completed": "1", "ro.boot.flash.locked": "1",
+                "ro.boot.verifiedbootstate": "green",
+                "ro.build.fingerprint": "motorola/avr_g/avr:17/A171WWH.15-43/df80dd-0d84a8:user/release-keys",
+                "ro.carrier": "teleu", "ro.boot.slot_suffix": "_a"}
+        result = m.locked_boot_report(data)
+        self.assertIn("PASS: Android reports booted, locked and green Verified Boot", result)
+        self.assertIn("MATCH: studied Global A171WWH.15-43 / teleu", result)
+        self.assertNotIn("IMEI", result)
+        for k,v in (("ro.boot.flash.locked", "0"), ("ro.boot.verifiedbootstate", "orange"),
+                    ("sys.boot_completed", "0")):
+            with self.subTest(key=k):
+                output = m.locked_boot_report(dict(data, **{k:v}))
+                self.assertIn("NOT VERIFIED", output)
+        self.assertIn("NOT MATCHED", m.locked_boot_report(dict(data, **{"ro.carrier":"retcn"})))
+        self.assertIn("INVALID", m.locked_boot_report(dict(data, **{"ro.carrier":"teleu\ninjected"})))
+
+
 class RelockPreflightTests(unittest.TestCase):
     def setUp(self):
         self.original = {"product": "demo", "sku": "XT0000-1", "cid": "0x0032", "ro.carrier": "retus"}
