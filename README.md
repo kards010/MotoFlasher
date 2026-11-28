@@ -1,11 +1,13 @@
 # MotoFlasher by Kards
 
-**v1.2.2 · Windows x64 · Public beta candidate**
+**v1.2.2 · Windows x64 · Public beta**
 
-An independent desktop utility for managing Motorola and Lenovo Android firmware using ADB and Fastboot. Built with Python and Tkinter. Developed as a community project by Kards, with AI-assisted development.
+An independent Windows firmware management utility designed for Motorola smartphones and selected Lenovo smartphones using Motorola-compatible Fastboot XML firmware packages. Built with Python and Tkinter. Developed as a community project by Kards, with AI-assisted development.
 
 > [!WARNING]
 > Firmware flashing may erase all data or permanently damage a device. Back up your data, charge the phone, and obtain the exact manufacturer recovery firmware before use. Universal compatibility and anti-brick protection are not established. Dry-Run is enabled by default. Do not use this beta to bypass a device's security restrictions.
+
+> **Device support:** Not a universal Lenovo or Motorola flasher. A compatible firmware format is not proof that a particular device or build can be flashed safely. See the [device compatibility guide](COMPATIBILITY.md) before use.
 
 ## Features
 
@@ -21,7 +23,7 @@ An independent desktop utility for managing Motorola and Lenovo Android firmware
 
 ### Portable Windows build
 
-Once a maintainer-reviewed release is published, obtain the EXE and its SHA-256 file from [Releases](https://github.com/kards010/MotoFlasher/releases). The executable is currently not code-signed. Verify its hash before running. The GitHub source archive does not contain the compiled application.
+Download the public beta EXE and its SHA-256 file from [v1.2.2 Releases](https://github.com/kards010/MotoFlasher/releases/tag/v1.2.2). The executable is currently not code-signed. Verify its hash before running. The GitHub source archive does not contain the compiled application.
 
 Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) and the [Motorola USB drivers](https://en-us.support.motorola.com/app/usb-drivers) separately. Extract the tools to a trusted directory and select the Fastboot executable in the app if it is not on PATH.
 
@@ -67,11 +69,13 @@ The batch script runs the offline tests, ensures a compatible PyInstaller is ins
 
 | Item | Status |
 | --- | --- |
-| Offline unit tests (current source) | 31 passed on Linux in the preparation environment |
-| Windows executable and live USB | Not yet verified for this revision |
+| Offline unit tests (current source) | 31 passed in Linux preparation and Windows CI |
+| Windows x64 build | Successful ([CI build](https://github.com/kards010/MotoFlasher/actions/runs/46106571813)); release checksum published |
+| Physical-device flashing | No full end-to-end hardware validation established for v1.2.2 |
 | Lenovo Legion Y70 2026 (XT2611-1) | Historical stock flashing with v1.0 completed in Fastboot; this revision not hardware-validated |
 | Android 17 China to Android 16 Global conversion | Not verified; known rollback conflict in the studied builds |
-| Other Motorola/Lenovo models | Not yet established |
+| Other Motorola/Lenovo models | Not yet established; see [compatibility guide](COMPATIBILITY.md) |
+| EDL/QFIL/QPST, MediaTek scatter, Unisoc PAC and OTA payload | Unsupported flashing formats |
 
 RIL telemetry is diagnostic, not a full target rollback gate. Patch dates are not rollback counters. Exact-product preflight may block related regional variants. GPT and dynamic partition analysis are not implemented. Experimental live mode requires an explicitly unlocked bootloader, but unlocking does not establish compatibility. Automatic relocking is disabled. MD5 checks confirm manifest consistency, not authenticity. Do not relock after unverified mixed firmware.
 
