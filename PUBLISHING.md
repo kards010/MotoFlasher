@@ -1,31 +1,20 @@
 # Maintainer publishing guide
 
-This package is prepared for `https://github.com/kards010/MotoFlasher`. No remote changes have been made. Start in a private repository or private staging environment until the licensing questions in LICENSING.md are resolved. Do not upload this source publicly before that clearance.
+## Current release candidate: MotoFlasher v1.2.3-dev.5
 
-1. Extract this ZIP. The repository files are at its root; keep hidden `.github` and `.gitignore` files.
-2. Install Git for Windows. From CMD, clone your existing repository into a new folder:
+The GitHub repository contains a tested development candidate on `main`; **a public GitHub Release for dev.5 has not been created**. Do not mark this build stable. The repository's [LICENSING.md](LICENSING.md) still identifies unverified rights for the original MotoFlashPro-derived code, third-party dependencies and artwork. **Do not publish EXE/assets until the maintainer has confirmed redistribution rights and included any required notices.**
 
-   ```bat
-   git clone https://github.com/kards010/MotoFlasher.git MotoFlasher-repo
-   cd MotoFlasher-repo
-   git checkout -b prepare-v1.2.2
-   ```
+Before release:
 
-3. Copy the extracted package contents into `MotoFlasher-repo`. Review any existing README before replacing it. Check the licensing requirements. When cleared, add the correct LICENSE and required notices, and update the README's licensing statement.
-4. Review exactly what will be committed. Avoid logs, credentials, proprietary assets and firmware.
+1. Resolve [LICENSING.md](LICENSING.md): verify upstream MotoFlashPro code provenance and permission to redistribute, add the necessary LICENSE/NOTICE files, and confirm binary dependency attribution including Python, Tcl/Tk and PyInstaller.
+2. Smoke-test the Windows x64 EXE locally: starts correctly; hardware discovery works; Dry-Run sends no flashes; `Verify Locked Boot (ADB)` reads and exports properly; `Manual Lock...` opens a high-risk confirmation but **do not run a destructive lock** merely for testing. Test MediaTek/unknown blocking with mocks rather than a real device.
+3. Open the successful build https://github.com/kards010/MotoFlasher/actions/runs/46149854590/artifacts/15264998200 and extract `MotoFlasher_by_Kards.exe` and `SHA256SUMS.txt`. GitHub's Actions artifact is temporary.
+4. On https://github.com/kards010/MotoFlasher/releases/new, create the unused tag `v1.2.3-dev.5` from the exact tested commit `9ccb143c5b0ab2639b6838316a95f3b646b46965`, choose title `MotoFlasher by Kards v1.2.3-dev.5 (Experimental Prerelease)`, and select **Set as a pre-release**.
+5. Use [RELEASE_NOTES.md](RELEASE_NOTES.md) as the basis for the public body (omit the maintainer-only publication instructions). Upload the tested EXE, checksum and all required notices. Verify checksums before publishing.
+6. Publish the prerelease only after these checks are satisfied. Confirm that its release page shows the expected tag, prerelease status and assets.
 
-   ```bat
-   git add .
-   git status
-   git diff --cached --stat
-   git commit -m "Prepare MotoFlasher v1.2.2 beta"
-   git push -u origin prepare-v1.2.2
-   ```
+### Rationale for prerelease status
 
-5. Open a pull request to main, review the diff, and merge only when satisfied. If Actions are enabled, the supplied workflow runs tests and compiles a Windows x64 candidate. It never publishes a release automatically. You can also use Actions > Windows build and offline tests > Run workflow after merging.
-6. Download the `MotoFlasher-Windows-x64` artifact from a successful Actions run. Test the EXE on Windows with Dry-Run. Verify the SHA-256 with `certutil -hashfile MotoFlasher_by_Kards.exe SHA256` and compare with SHA256SUMS.txt.
-7. On the Releases page, create tag `v1.2.2` on the exact tested commit (check that the tag is unused), mark it as pre-release, paste the public portion of RELEASE_NOTES.md, attach the EXE, checksum, and required notices. Publish only after licensing and testing are complete.
+The 61 unit tests and Windows build passed. On one XT2611-1, the user reported Global bootloader lock with green Verified Boot and nine successful functional checks. That evidence does not cover OTA, the other boot slot, other phones or a general cross-region lock policy. v1.2.3-dev.5 intentionally relaxes manual Qualcomm bootloader locking validation, which can permanently brick incompatible devices. MediaTek and unknown chipsets remain blocked.
 
-Suggested repository description: Independent Windows Fastboot utility for Motorola and Lenovo devices with XML automation, checksum verification and diagnostics.
-
-Suggested topics: motorola, lenovo, fastboot, adb, android, firmware, python, tkinter, windows.
+No firmware, drivers, platform-tools, device serial numbers, logs, unlock data or copyrighted branding should be bundled without separate authorization.
