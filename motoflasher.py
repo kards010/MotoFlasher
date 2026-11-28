@@ -460,12 +460,12 @@ def fastboot_numeric(output, key):
 def reject_nonoriginal_avr_relock(props):
     # Do not allow a mutable carrier string alone to make a converted
     # PRC phone look like original stock, even after application restart.
-    if (props.get("product", "").casefold() == "avr" and
+    if (props.get("product", "").casefold() in {"avr", "avr_cn", "avr_g"} and
             (props.get("sku", "").upper() == "XT2611-1" or props.get("radio", "").casefold() == "prc"
              or props.get("cid", "").casefold() == "0x000b")):
         if (props.get("ro.carrier", "").casefold() != "retcn" or
                 not avr_fingerprint_matches(props.get("ro.build.fingerprint", ""), "avr_cn")):
-            raise ValueError("PRC AVR relock requires original China firmware; Global conversion relock is blocked.")
+            raise ValueError("PRC AVR Global relock requires a completed same-session reference conversion and verified boot.")
 
 
 def global_relock_receipt_valid(receipt):
@@ -2091,7 +2091,7 @@ class MotoFlasherApp:
                 if not global_profile:
                     # Original identity must come from an independent pre-conversion record.
                     raw = simpledialog.askstring("Original factory identity",
-                        "Enter ORIGINAL factory product, SKU, CID and software carrier from a trusted pre-flash record, separated by commas. Do not copy current converted values. Cross-region relock is not supported. Cancel if unsure.",
+                        "Enter ORIGINAL factory product, SKU, CID and software carrier from a trusted pre-flash record, separated by commas. Do not copy current converted values. This original-stock path does not support cross-region relock. Cancel if unsure.",
                         parent=self.root)
                     if raw is None:
                         self._finish_quick_command()
@@ -2566,7 +2566,7 @@ class MotoFlasherApp:
     def show_about_dialog(self) -> None:
         messagebox.showinfo(
             "About MotoFlasher by Kards",
-            f"MotoFlasher by Kards v{VERSION}\nMotorola & selected Lenovo Fastboot Utility\n\nManual stock relock (development); cross-region relock unsupported. Includes experimental legacy Safe Skip, conservative stock preflight and MD5 validation. Patch screening is not rollback verification.",
+            f"MotoFlasher by Kards v{VERSION}\nMotorola & selected Lenovo Fastboot Utility\n\nManual stock relock and exact-reference experimental AVR Global relock; other cross-region relock unsupported. Includes experimental legacy Safe Skip, conservative stock preflight and MD5 validation. Patch screening is not rollback verification.",
             parent=self.root,
         )
 
