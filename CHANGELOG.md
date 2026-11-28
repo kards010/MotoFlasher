@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.3-dev.3 — Fresh-ADB Global relock screening (unreleased)
+
+- Accept an exact Global Android 17 boot observation from fresh authorized ADB after application restart, without requiring a same-session flash record. ADB does not attest completed flashing or safe locked boot.
+- Retain fresh Fastboot CID/SKU/build/verity, rollback RIL 5/5, 20 GiB super, boot slot, and explicit high-risk confirmation. Incomplete live flashing within a session remains blocked. No automatic relock, erase, reboot, or retry; Windows hardware testing is pending.
+
 ## 1.2.3-dev.2 — Experimental exact-reference Global relock (unreleased)
 
 - Add manual oem lock for the exact completed AVR Global conversion only, with same-session ADB boot evidence, matching active slot, fresh identity, enforcing verity, rollback telemetry and super capacity checks.

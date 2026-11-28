@@ -541,6 +541,31 @@ class AvrGlobalRelockTests(unittest.TestCase):
             "current-slot": "a", "ro.build.fingerprint": "motorola/avr_g/avr:17/A171WWH.15-43/inc:user/release-keys"})
         self.receipt = {"profile": "avr_global", "boot_verified": True, "boot_slot": "a"}
 
+    def test_fresh_adb_boot_observation_after_restart(self):
+        devices = "List of devices attached\nTEST123\tdevice\n\n"
+        receipt = m.fresh_global_adb_receipt(devices, "TEST123", "1",
+            "motorola/avr_g/avr:17/A171WWH.15-43/inc:user/release-keys", "teleu", "0", "_a")
+        self.assertTrue(m.global_relock_receipt_valid(receipt))
+        self.assertEqual(receipt["source"], "fresh_adb")
+        self.assertEqual(receipt["boot_slot"], "a")
+        self.assertEqual(m.avr_global_relock_target(self.props, {0: 5, 2: 5},
+            m.AVR_GLOBAL_SUPER, receipt, "oem lock"), ("oem", "lock"))
+
+    def test_reject_unauthorized_or_mismatched_adb_boot(self):
+        base = ["List of devices attached\nTEST123\tdevice\n", "TEST123", "1",
+                "motorola/avr_g/avr:17/A171WWH.15-43/inc:user/release-keys",
+                "teleu", "0", "_a"]
+        changes = ((0, "List of devices attached\nTEST123\tunauthorized\n"),
+                   (0, "List of devices attached\nTEST123\tdevice\nOTHER\tdevice\n"),
+                   (1, "OTHER"), (2, "0"), (3, "motorola/avr_cn/avr:17/A171WWH.42-35-16/inc:user/release-keys"),
+                   (3, "motorola/avr_g/avr:17/A171WWH.15-43/inc:user/test-keys"),
+                   (4, "retcn"), (5, "1"), (6, "_c"))
+        for index, value in changes:
+            with self.subTest(field=index, value=value), self.assertRaises(ValueError):
+                candidate = list(base)
+                candidate[index] = value
+                m.fresh_global_adb_receipt(*candidate)
+
     def test_exact_global_relock(self):
         self.assertEqual(m.avr_global_relock_target(self.props, {0: 5, 2: 5}, m.AVR_GLOBAL_SUPER,
                                                   self.receipt, "oem lock"), ("oem", "lock"))
