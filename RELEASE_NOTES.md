@@ -1,14 +1,15 @@
-# MotoFlasher by Kards v1.2.3-dev.10 — Experimental Windows prerelease
+# MotoFlasher by Kards v1.2.3-dev.11 — Experimental Windows prerelease
 
 **Release status:** Prepared for maintainer review; **not published** until the licensing/redistribution gate in [LICENSING.md](LICENSING.md) and Windows smoke testing are cleared. This is a development prerelease, not a stable firmware utility.
 
-**Source/build commit:** Pending dev.10 build verification.  
-**GitHub Actions:** Pending dev.10 build verification.  
-**Validated automated checks:** v1.2.3-dev.9 passed 69 offline tests and built successfully; dev.10 CI pending.  
+**Source/build commit:** Pending dev.11 build verification.  
+**GitHub Actions:** Pending dev.11 build verification.  
+**Validated automated checks:** v1.2.3-dev.10 passed 73 offline tests and built successfully; dev.11 CI pending.  
 **Binary status:** Unsigned Windows EXE; GitHub Actions artifacts are temporary and are not a permanent release asset.
 
-## Fixes in v1.2.3-dev.6–dev.10
+## Fixes in v1.2.3-dev.6–dev.11
 
+- Dev.11 fixes **Reboot Bootloader** toolbar and Device menu while Android is connected over ADB; it routes to a separately confirmed `adb reboot bootloader` action instead of silently refusing a Fastboot-only command.
 - Dev.10 removes the repeated Fastboot refresh popup in Android (ADB) mode, adds a persistent connection hint and a separately confirmed Enter Fastboot (ADB) action. No pending lock or flash action is ever replayed after the transition.
 - Dev.9 corrects the misleading message when `fastboot devices` returns exit 0 with no Fastboot device: the app reports Android ADB mode if detected and no longer repeatedly says it is trying an alternative tool.
 - Dev.8 fixes stale Fastboot GUI detection with a read-only refresh and optional verified C:/adb/fastboot.exe fallback. Device lock state is not confused with the connection state; locked devices remain ineligible for live flashing.
@@ -38,11 +39,11 @@ On 2026-11-28, one tester reported successful full Global XML flashing using Mot
 
 ## Proposed prerelease publication
 
-Release tag: `v1.2.3-dev.10`  
-Release title: `MotoFlasher by Kards v1.2.3-dev.10 (Experimental Prerelease)`  
+Release tag: `v1.2.3-dev.11`  
+Release title: `MotoFlasher by Kards v1.2.3-dev.11 (Experimental Prerelease)`  
 Prerelease: **Yes**; Latest stable: **No**  
-Target: dev.10 commit once GitHub Actions confirms its checks.
+Target: dev.11 commit once GitHub Actions confirms its checks.
 
-After clearing the licensing/attribution requirements and locally smoke-testing the EXE, attach `MotoFlasher_by_Kards.exe`, `SHA256SUMS.txt` and the relevant third-party redistribution notices. Use the successful dev.10 Actions build after its completion and compare EXE SHA-256 to the checksum file before upload. Do not substitute the old dev.5 binary. Do not include user logs, device identifiers, proprietary firmware or unlock keys.
+After clearing the licensing/attribution requirements and locally smoke-testing the EXE, attach `MotoFlasher_by_Kards.exe`, `SHA256SUMS.txt` and the relevant third-party redistribution notices. Use the successful dev.11 Actions build after its completion and compare EXE SHA-256 to the checksum file before upload. Do not substitute the old dev.5 binary. Do not include user logs, device identifiers, proprietary firmware or unlock keys.
 
 **Maintainer release gate:** confirm rights to original source/derivatives and each distributed binary component, required notices and dependency licensing, Windows runtime smoke test, and the final release assets' checksums. See [LICENSING.md](LICENSING.md) and [PUBLISHING.md](PUBLISHING.md).

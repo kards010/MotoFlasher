@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.3-dev.11 — Reboot Bootloader works from Android ADB (unreleased)
+
+- Fix toolbar **Reboot Bootloader** and Device menu **Reboot to Bootloader** calling Fastboot-only commands while the phone is in Android ADB mode. Both now route to the existing explicit ADB confirmation and fresh authorized single-device verification, or use Fastboot reboot when already in bootloader mode.
+- Never queue a reboot across modes, automatically unlock, lock, flash or erase. Add mode-routing regression tests.
+
 ## 1.2.3-dev.10 — No repeated Fastboot modal; explicit Android-to-bootloader navigation (unreleased)
 
 - Remove repeated “Fastboot detection refresh started” modal when Section 3 Fastboot commands are invoked from Android ADB mode. Show a persistent, mode-aware hint and a nonmodal log entry instead. Only a stale OFFLINE state schedules a read-only refresh; nothing is queued for execution.

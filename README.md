@@ -1,6 +1,6 @@
 # MotoFlasher by Kards
 
-**v1.2.3-dev.10 · Windows x64 · Development source (not released)**
+**v1.2.3-dev.11 · Windows x64 · Development source (not released)**
 
 An independent Windows firmware management utility designed for Motorola smartphones and selected Lenovo smartphones using Motorola-compatible Fastboot XML firmware packages. Built with Python and Tkinter. Developed as a community project by Kards, with AI-assisted development.
 
@@ -19,7 +19,9 @@ An independent Windows firmware management utility designed for Motorola smartph
 - Official bootloader unlock workflow, masked unlock data, and carrier configuration tools.
 - Experimental legacy downgrade planning with selectable GPT/bootloader and vbmeta handling. This is not verified anti-rollback protection.
 
-## Fastboot detection and locked-state troubleshooting (dev.10)
+## Fastboot detection and locked-state troubleshooting (dev.11)
+
+**v1.2.3-dev.11 makes both the toolbar **Reboot Bootloader** button and the Device menu **Reboot to Bootloader** item context-aware: from Android ADB they invoke the separately confirmed, single-device `adb reboot bootloader` flow; from Fastboot they use targeted `fastboot reboot-bootloader`. Neither queues a lock, unlock, flash or reboot across a device-state change. The existing **Enter Fastboot (ADB)...** button remains available.
 
 **v1.2.3-dev.10 fixes the repeated “Fastboot detection refresh started” popup.** A device already in Android (ADB) stays in Android mode when you press a Fastboot-only action; the app now displays a nonmodal connection hint instead of repeatedly refreshing or interrupting you. Section 3 has an explicit **Enter Fastboot (ADB)...** button: after user confirmation and unique authorized ADB target verification, it sends only `adb reboot bootloader`. It NEVER automatically locks, unlocks, erases, flashes or queues a pending lock request. The manual lock action is available only after a fresh FASTBOOT connection is shown. If the bootloader reports LOCKED, sending another lock command is unnecessary.
 

@@ -19,8 +19,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.10 - Motorola & Selected Lenovo Fastboot Utility"
-VERSION = "1.2.3-dev.10"
+APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.11 - Motorola & Selected Lenovo Fastboot Utility"
+VERSION = "1.2.3-dev.11"
 
 ARB_PROTECTED_PARTITIONS = {
     "partition",
@@ -933,7 +933,7 @@ class MotoFlasherApp:
         dev_menu.add_command(label="Read Hardware Info (oem hw)", command=lambda: self._run_quick_cmd(["oem", "hw"]))
         dev_menu.add_separator()
         dev_menu.add_command(label="Reboot to System", command=lambda: self._run_quick_cmd(["reboot"]))
-        dev_menu.add_command(label="Reboot to Bootloader", command=lambda: self._run_quick_cmd(["reboot-bootloader"]))
+        dev_menu.add_command(label="Reboot to Bootloader", command=self.reboot_to_bootloader)
         dev_menu.add_command(label="Reboot to FastbootD", command=lambda: self._run_quick_cmd(["reboot", "fastboot"]))
         dev_menu.add_command(label="Reboot to Recovery", command=lambda: self._run_quick_cmd(["reboot", "recovery"]))
         dev_menu.add_separator()
@@ -967,7 +967,7 @@ class MotoFlasherApp:
             ("Download FW", self.open_download_fw_dialog),
             ("getvar all", lambda: self._run_quick_cmd(["getvar", "all"])),
             ("oem hw", lambda: self._run_quick_cmd(["oem", "hw"])),
-            ("Reboot Bootloader", lambda: self._run_quick_cmd(["reboot-bootloader"])),
+            ("Reboot Bootloader", self.reboot_to_bootloader),
             ("Reboot FastbootD", lambda: self._run_quick_cmd(["reboot", "fastboot"])),
             ("Fix Fastboot Stuck", lambda: self._run_quick_cmd(["oem", "fb_mode_clear"])),
             ("Install ADB/Fastboot", self.install_adb_fastboot),
@@ -2152,6 +2152,20 @@ class MotoFlasherApp:
                       "No bootloader command sent.", "info")
             return None
         return (fb, self.device_serial)
+
+    def reboot_to_bootloader(self):
+        """Mode-aware toolbar/menu action; no commands queued across modes.
+
+        Android -> ask for a uniquely targeted ADB reboot to bootloader.
+        Fastboot -> issue an explicitly requested, targeted Fastboot reboot.
+        Offline / mode-transition -> read-only recheck only.
+        """
+        if self.conn_mode == "ADB":
+            self.enter_fastboot_from_adb()
+        elif self.conn_mode == "FASTBOOT":
+            self._run_quick_cmd(["reboot-bootloader"])
+        else:
+            self._quick_target()
 
     def enter_fastboot_from_adb(self):
         """Explicit user-confirmed ADB reboot to bootloader; never auto-lock."""

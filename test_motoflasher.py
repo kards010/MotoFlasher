@@ -318,6 +318,37 @@ class DeviceRefreshTests(unittest.TestCase):
         self.assertIn("manual lock", m.fastboot_mode_hint("FASTBOOT", "UNLOCKED"))
         self.assertIn("Refresh Device", m.fastboot_mode_hint("OFFLINE", "UNKNOWN"))
 
+    def test_reboot_bootloader_from_adb_routes_to_confirmed_adb_flow(self):
+        app = self.app()
+        app.conn_mode = "ADB"
+        app.enter_fastboot_from_adb = Mock()
+        app._run_quick_cmd = Mock()
+        app._quick_target = Mock()
+        app.reboot_to_bootloader()
+        app.enter_fastboot_from_adb.assert_called_once_with()
+        app._run_quick_cmd.assert_not_called()
+        app._quick_target.assert_not_called()
+
+    def test_reboot_bootloader_from_fastboot_uses_fastboot_target(self):
+        app = self.app()
+        app.conn_mode = "FASTBOOT"
+        app.enter_fastboot_from_adb = Mock()
+        app._run_quick_cmd = Mock()
+        app.reboot_to_bootloader()
+        app._run_quick_cmd.assert_called_once_with(["reboot-bootloader"])
+        app.enter_fastboot_from_adb.assert_not_called()
+
+    def test_reboot_bootloader_from_offline_does_not_queue_reboot(self):
+        app = self.app()
+        app.conn_mode = "OFFLINE"
+        app.enter_fastboot_from_adb = Mock()
+        app._run_quick_cmd = Mock()
+        app._quick_target = Mock(return_value=None)
+        app.reboot_to_bootloader()
+        app._quick_target.assert_called_once_with()
+        app._run_quick_cmd.assert_not_called()
+        app.enter_fastboot_from_adb.assert_not_called()
+
     def test_enter_fastboot_from_adb_requires_explicit_confirmation(self):
         app = self.app()
         app.refresh_busy = False
