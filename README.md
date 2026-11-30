@@ -1,6 +1,6 @@
 # MotoFlasher by Kards
 
-**v1.2.3-dev.9 · Windows x64 · Development source (not released)**
+**v1.2.3-dev.10 · Windows x64 · Development source (not released)**
 
 An independent Windows firmware management utility designed for Motorola smartphones and selected Lenovo smartphones using Motorola-compatible Fastboot XML firmware packages. Built with Python and Tkinter. Developed as a community project by Kards, with AI-assisted development.
 
@@ -19,7 +19,9 @@ An independent Windows firmware management utility designed for Motorola smartph
 - Official bootloader unlock workflow, masked unlock data, and carrier configuration tools.
 - Experimental legacy downgrade planning with selectable GPT/bootloader and vbmeta handling. This is not verified anti-rollback protection.
 
-## Fastboot detection and locked-state troubleshooting (dev.9)
+## Fastboot detection and locked-state troubleshooting (dev.10)
+
+**v1.2.3-dev.10 fixes the repeated “Fastboot detection refresh started” popup.** A device already in Android (ADB) stays in Android mode when you press a Fastboot-only action; the app now displays a nonmodal connection hint instead of repeatedly refreshing or interrupting you. Section 3 has an explicit **Enter Fastboot (ADB)...** button: after user confirmation and unique authorized ADB target verification, it sends only `adb reboot bootloader`. It NEVER automatically locks, unlocks, erases, flashes or queues a pending lock request. The manual lock action is available only after a fresh FASTBOOT connection is shown. If the bootloader reports LOCKED, sending another lock command is unnecessary.
 
 MotoFlasher now distinguishes a **stale GUI connection state** from a missing Windows Fastboot device. In dev.9, a successful but empty `fastboot devices` result is not reported as an error; after checking ADB, the app explains that the phone is in Android mode. The repeated misleading `Trying another known tool if installed` line is removed. When Section 3 or a read command is clicked while the GUI is OFFLINE/ADB, it starts a **read-only device refresh** and asks the user to retry after the strip shows FASTBOOT; it does not queue or execute the original action. Detection probes the selected Fastboot executable and, only if it sees no device, the known `C:/adb/fastboot.exe` when installed. A successful single-device fallback becomes the selected tool for the current session. More than one detected Fastboot device always cancels selection. Changing the selected Fastboot executable also requires a fresh read-only refresh.
 

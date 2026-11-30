@@ -19,8 +19,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.9 - Motorola & Selected Lenovo Fastboot Utility"
-VERSION = "1.2.3-dev.9"
+APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.10 - Motorola & Selected Lenovo Fastboot Utility"
+VERSION = "1.2.3-dev.10"
 
 ARB_PROTECTED_PARTITIONS = {
     "partition",
@@ -607,6 +607,21 @@ def direct_patch(props):
     return ""
 
 
+def fastboot_mode_hint(mode, locked):
+    """One-line user guidance; a connection mode is not a bootloader lock state."""
+    if mode == "ADB":
+        return "Android (ADB) connected — use Enter Fastboot (ADB) before manual bootloader actions."
+    if mode == "FASTBOOT":
+        if locked == "LOCKED":
+            return "FASTBOOT connected — bootloader already LOCKED; no relock command needed."
+        if locked == "UNLOCKED":
+            return "FASTBOOT connected — manual lock requires separate confirmation and may brick the device."
+        return "FASTBOOT connected — bootloader lock state unknown; inspect before locking."
+    if mode == "RECONNECTING":
+        return "Device changing modes — Refresh Device after the transition."
+    return "No bootloader Fastboot connection shown — use Refresh Device or enter Fastboot on the phone."
+
+
 def fastboot_serials(output):
     """Parse Fastboot's device list, not arbitrary status/log lines."""
     serials = []
@@ -791,6 +806,7 @@ class MotoFlasherApp:
         self.fw_patch_var = tk.StringVar(value="FW Patch: Unknown")
         self.queue_summary_var = tk.StringVar(value="0 of 0 steps enabled")
         self.status_bar_var = tk.StringVar(value="Ready.")
+        self.manual_lock_hint_var = tk.StringVar(value=fastboot_mode_hint("OFFLINE", "UNKNOWN"))
         self.progress_pct_var = tk.StringVar(value="Idle (0%)")
 
         self.unlock_data_clean = ""
@@ -1176,6 +1192,13 @@ class MotoFlasherApp:
         ).pack(side="left")
         ttk.Button(r3_bot, text="Manual Lock...", command=self.safe_relock_bootloader).pack(side="right")
         ttk.Button(r3_bot, text="Verify Locked Boot (ADB)", command=self.verify_locked_boot).pack(side="right", padx=(0, 6))
+        # ADB cannot execute Fastboot lock commands. This separate, explicit
+        # user action offers a supported transition without automatic reboot.
+        ttk.Button(sec3, text="Enter Fastboot (ADB)...", command=self.enter_fastboot_from_adb).grid(
+            row=4, column=0, columnspan=3, sticky="w", pady=(5, 1))
+        ttk.Label(sec3, textvariable=self.manual_lock_hint_var,
+                  foreground="#775500", wraplength=460).grid(
+            row=5, column=0, columnspan=3, sticky="ew", pady=(1, 3))
 
         # 4. Carrier Channel Configuration (ro.carrier)
         sec4 = ttk.LabelFrame(right_col, text="4. Carrier Channel Configuration (ro.carrier)", padding=8)
@@ -1659,6 +1682,9 @@ class MotoFlasherApp:
         self.root.after(0, self._set_offline)
 
     def _refresh_device_labels(self) -> None:
+        hint = getattr(self, "manual_lock_hint_var", None)
+        if hint is not None:
+            hint.set(fastboot_mode_hint(self.conn_mode, self.device_bl_state))
         conn_color = "#0078d7" if self.conn_mode == "FASTBOOT" else ("#107c10" if self.conn_mode == "ADB" else "#c50f1f")
         self.lbl_conn.config(text=self.conn_mode, fg=conn_color)
         self.lbl_serial.config(text=self.device_serial)
@@ -2100,28 +2126,75 @@ class MotoFlasherApp:
             messagebox.showwarning("Operation in progress", "Another device operation is running. Wait for it to finish.", parent=self.root)
             return None
         if self.refresh_busy:
-            messagebox.showinfo("Refreshing device", "Device detection is running. Retry this action when refresh finishes. No command was sent.", parent=self.root)
+            self._log("Read-only device refresh in progress. No bootloader command sent.", "info")
             return None
         fb = self.fastboot_bin_var.get().strip() or self.fastboot_path
+        if self.conn_mode == "ADB":
+            # Android ADB is a valid connection, not a failed Fastboot scan.
+            # No repeat refresh, modal popup, command or automatic reboot.
+            self._log("Android (ADB) mode is active. Use Enter Fastboot (ADB) to request "
+                      "an explicit reboot to bootloader, or use Refresh Device after switching modes. "
+                      "Manual Fastboot action not sent.", "info")
+            return None
         if self.conn_mode != "FASTBOOT" or self.device_serial in ("", "N/A"):
-            # A cached OFFLINE/ADB state is not evidence that Fastboot cannot
-            # detect the phone. Refresh only; do NOT queue the write action.
+            # A cached OFFLINE state can be stale. Refresh once (nonmodally);
+            # do not queue the requested lock/flash/unlock action.
             self._refresh_device_worker(silent=False)
-            messagebox.showinfo("Fastboot detection refresh started",
-                "MotoFlasher's cached connection was not FASTBOOT. "
-                "A read-only detection refresh has started using the selected Fastboot tool "
-                "(and C:/adb/fastboot.exe if installed). "
-                "When the device strip shows FASTBOOT, retry this action. "
-                "No lock, unlock, erase, flash, or reboot command was sent.", parent=self.root)
+            self._log("No cached Fastboot connection. Read-only refresh requested; "
+                      "check the device strip before retrying. No bootloader command sent.", "info")
             return None
         detected = getattr(self, "detected_fastboot_path", None)
-        if isinstance(detected, str) and detected and os.path.normcase(os.path.abspath(detected)) != os.path.normcase(os.path.abspath(fb)):
+        if (isinstance(detected, str) and detected and
+                os.path.normcase(os.path.abspath(detected)) !=
+                os.path.normcase(os.path.abspath(fb))):
             self._refresh_device_worker(silent=False)
-            messagebox.showinfo("Fastboot executable changed",
-                "The selected Fastboot executable changed since the last device refresh. "
-                "Detect the device again before sending any commands. No operation was sent.", parent=self.root)
+            self._log("Fastboot executable changed; read-only refresh requested. "
+                      "No bootloader command sent.", "info")
             return None
         return (fb, self.device_serial)
+
+    def enter_fastboot_from_adb(self):
+        """Explicit user-confirmed ADB reboot to bootloader; never auto-lock."""
+        if self.is_flashing or self.quick_busy or self.refresh_busy:
+            self._log("Cannot request bootloader reboot during another device operation.", "info")
+            return
+        if self.conn_mode != "ADB" or self.device_serial in ("", "N/A"):
+            self._log("Enter Fastboot (ADB) requires one authorized Android ADB device. "
+                      "Otherwise use Refresh Device and verify your current connection.", "info")
+            return
+        adb, serial = self.adb_path, self.device_serial
+        if not messagebox.askyesno(
+            "Enter bootloader Fastboot",
+            "Reboot this Android ADB device into bootloader Fastboot mode?\n\n"
+            "This will interrupt the running Android session. It will NOT unlock, lock, "
+            "flash, erase or modify firmware. Continue only with the phone connected "
+            "and exactly one authorized Android device.",
+            parent=self.root
+        ):
+            return
+        self.quick_busy = True
+
+        def worker():
+            try:
+                rc, output = self._run_subprocess([adb, "devices"], log_output=False, timeout=6)
+                states = [(parts[0], parts[1]) for line in output.splitlines()[1:]
+                          if len(parts := line.split()) >= 2 and
+                          parts[1] in ("device", "unauthorized", "offline", "recovery", "sideload")]
+                if rc != 0 or states != [(serial, "device")]:
+                    raise ValueError("Android ADB target changed or is not uniquely authorized; reboot canceled.")
+                rc, _ = self._run_subprocess([adb, "-s", serial, "reboot", "bootloader"],
+                                             log_output=True, timeout=30)
+                if rc != 0:
+                    raise RuntimeError("ADB reboot to bootloader failed; inspect the device state.")
+                self._log("ADB reboot to bootloader requested. Refresh Device once Fastboot appears. "
+                          "No lock or firmware write issued.", "info")
+                self.root.after(0, self._set_offline)
+            except Exception as exc:
+                self._log(f"Enter Fastboot (ADB) canceled: {exc}", "warn")
+            finally:
+                self.root.after(0, self._finish_quick_command)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _target_present(self, fb, serial):
         rc, out = self._run_subprocess([fb, "devices"], log_output=False, timeout=5)

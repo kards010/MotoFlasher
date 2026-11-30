@@ -291,7 +291,70 @@ class DeviceRefreshTests(unittest.TestCase):
             self.assertIsNone(app._quick_target())
         app._refresh_device_worker.assert_called_once_with(silent=False)
         app._run_subprocess.assert_not_called()
-        self.assertIn("No lock, unlock", info.call_args.args[1])
+        info.assert_not_called()
+        self.assertIn("Read-only refresh requested", app._log.call_args.args[0])
+
+    def test_adb_mode_does_not_start_refresh_or_show_repeat_popup(self):
+        app = self.app()
+        app.refresh_busy = False
+        app.conn_mode = "ADB"
+        app.device_serial = "ONE"
+        app._refresh_device_worker = Mock()
+        app._run_subprocess = Mock()
+        with patch.object(m.messagebox, "showinfo") as info:
+            for _ in range(2):
+                self.assertIsNone(app._quick_target())
+        info.assert_not_called()
+        app._refresh_device_worker.assert_not_called()
+        app._run_subprocess.assert_not_called()
+        self.assertIn("Android (ADB) mode", app._log.call_args.args[0])
+
+    def test_fastboot_mode_hint_is_contextual(self):
+        self.assertIn("Enter Fastboot", m.fastboot_mode_hint("ADB", "LOCKED"))
+        self.assertIn("already LOCKED", m.fastboot_mode_hint("FASTBOOT", "LOCKED"))
+        self.assertIn("manual lock", m.fastboot_mode_hint("FASTBOOT", "UNLOCKED"))
+        self.assertIn("Refresh Device", m.fastboot_mode_hint("OFFLINE", "UNKNOWN"))
+
+    def test_enter_fastboot_from_adb_requires_explicit_confirmation(self):
+        app = self.app()
+        app.refresh_busy = False
+        app.conn_mode = "ADB"
+        app.device_serial = "ONE"
+        app.adb_path = "fake-adb"
+        app._run_subprocess = Mock()
+        with patch.object(m.messagebox, "askyesno", return_value=False) as ask, \
+             patch.object(m.threading, "Thread") as thread:
+            app.enter_fastboot_from_adb()
+        ask.assert_called_once()
+        thread.assert_not_called()
+        app._run_subprocess.assert_not_called()
+
+    def test_enter_fastboot_from_adb_targets_only_authorized_device(self):
+        for devices, should_reboot in [
+            ("List of devices attached\\nONE\\tdevice\\n", True),
+            ("List of devices attached\\nONE\\tunauthorized\\n", False),
+            ("List of devices attached\\nONE\\tdevice\\nTWO\\tdevice\\n", False),
+        ]:
+            with self.subTest(devices=devices):
+                app = self.app()
+                app.refresh_busy = False
+                app.conn_mode = "ADB"
+                app.device_serial = "ONE"
+                app.adb_path = "fake-adb"
+                app._set_offline = Mock()
+                app._finish_quick_command = Mock()
+                app._run_subprocess = Mock(side_effect=lambda cmd, **kw:
+                    (0, devices) if cmd == ["fake-adb", "devices"] else (0, ""))
+                app.root.after.side_effect = lambda _ms, fn: fn()
+                with patch.object(m.messagebox, "askyesno", return_value=True), \
+                     patch.object(m.threading, "Thread") as thread:
+                    app.enter_fastboot_from_adb()
+                    worker = thread.call_args.kwargs["target"]
+                    worker()
+                commands = [call.args[0] for call in app._run_subprocess.call_args_list]
+                reboot = ["fake-adb", "-s", "ONE", "reboot", "bootloader"]
+                self.assertEqual(reboot in commands, should_reboot)
+                app._finish_quick_command.assert_called_once()
 
     def test_changed_fastboot_path_triggers_recheck_no_write(self):
         app = self.app()
@@ -299,8 +362,9 @@ class DeviceRefreshTests(unittest.TestCase):
         app.detected_fastboot_path = "some-other-fastboot.exe"
         app._refresh_device_worker = Mock()
         app._run_subprocess = Mock()
-        with patch.object(m.messagebox, "showinfo"):
+        with patch.object(m.messagebox, "showinfo") as info:
             self.assertIsNone(app._quick_target())
+        info.assert_not_called()
         app._refresh_device_worker.assert_called_once_with(silent=False)
         app._run_subprocess.assert_not_called()
 

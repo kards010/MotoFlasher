@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3-dev.10 — No repeated Fastboot modal; explicit Android-to-bootloader navigation (unreleased)
+
+- Remove repeated “Fastboot detection refresh started” modal when Section 3 Fastboot commands are invoked from Android ADB mode. Show a persistent, mode-aware hint and a nonmodal log entry instead. Only a stale OFFLINE state schedules a read-only refresh; nothing is queued for execution.
+- Add optional **Enter Fastboot (ADB)...** button with user confirmation and fresh single authorized ADB target verification; sends only `adb reboot bootloader`, never a lock or flash command. Keep pre-existing firmware and processor checks for actual writes unchanged.
+- Regression tests cover repeated ADB clicks without refresh/popups, mode hints, confirmation cancellation, and rejection of multiple/unauthorized ADB targets.
+
 ## 1.2.3-dev.9 — Clear Android-versus-Fastboot mode reporting (unreleased)
 
 - Treat `fastboot devices` returning exit code 0 with no listed device as a normal empty result, not an error. Suppress the repeated misleading `Trying another known tool if installed` message.
