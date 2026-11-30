@@ -256,11 +256,14 @@ class DeviceRefreshTests(unittest.TestCase):
 
     def test_mutations_never_queued(self):
         app = self.app()
+        app._run_subprocess = Mock()
         with patch.object(m.messagebox, 'showinfo') as info:
             for args in (['reboot'], ['oem','unlock','TEST'], ['erase','carrier']):
                 app._run_quick_cmd(args)
                 self.assertIsNone(app._pending_read)
-            self.assertEqual(info.call_count, 3)
+            info.assert_not_called()
+        app._run_subprocess.assert_not_called()
+        self.assertEqual(app._log.call_count, 3)
 
     def test_poll_skips_active_operation(self):
         app = self.app()
@@ -331,9 +334,9 @@ class DeviceRefreshTests(unittest.TestCase):
 
     def test_enter_fastboot_from_adb_targets_only_authorized_device(self):
         for devices, should_reboot in [
-            ("List of devices attached\\nONE\\tdevice\\n", True),
-            ("List of devices attached\\nONE\\tunauthorized\\n", False),
-            ("List of devices attached\\nONE\\tdevice\\nTWO\\tdevice\\n", False),
+            ("List of devices attached\nONE\tdevice\n", True),
+            ("List of devices attached\nONE\tunauthorized\n", False),
+            ("List of devices attached\nONE\tdevice\nTWO\tdevice\n", False),
         ]:
             with self.subTest(devices=devices):
                 app = self.app()
