@@ -77,17 +77,21 @@ The batch script runs the offline tests, ensures a compatible PyInstaller is ins
 
 ## Compatibility and limitations
 
+**Current tested candidate:** `v1.2.3-beta.1` (experimental, not a published GitHub Release). The results below include automated CI and **one** user-tested Lenovo Legion Y70 2026 XT2611-1; they do not certify other handsets or firmware variants.
+
 | Item | Status |
 | --- | --- |
-| Offline unit tests (current source) | See current Windows CI; v1.2.2 passed 31 tests |
-| Windows x64 build | Successful ([CI build](https://github.com/kards010/MotoFlasher/actions/runs/46106571813)); release checksum published |
-| Physical-device flashing | No full end-to-end hardware validation established for v1.2.2 |
-| Lenovo Legion Y70 2026 (XT2611-1) | Historical stock flashing with v1.0 completed in Fastboot; this revision not hardware-validated |
-| Android 17 China to Android 16 Global conversion | Not verified; known rollback conflict in the studied builds |
-| Other Motorola/Lenovo models | Not yet established; see [compatibility guide](COMPATIBILITY.md) |
-| EDL/QFIL/QPST, MediaTek scatter, Unisoc PAC and OTA payload | Unsupported flashing formats |
+| Offline unit tests (current beta source) | **PASS — 76 tests** in [beta.1 Windows CI](https://github.com/kards010/MotoFlasher/actions/runs/46355586029). |
+| Windows x64 build | **PASS —** EXE compiled, `SHA256SUMS.txt` generated and verified in [beta.1 CI](https://github.com/kards010/MotoFlasher/actions/runs/46355586029). [Candidate artifact](https://github.com/kards010/MotoFlasher/actions/runs/46355586029/artifacts/15348506557) is temporary; **beta.1 is not yet a public release**. |
+| Physical-device flashing | **PASS on one XT2611-1 only —** China Android 17 → Global Android 17, exact Global reflash, and Global Android 17 → original China Android 17 restoration were reported successful. No general device support established. |
+| Lenovo Legion Y70 2026 (XT2611-1) | **Single-device hardware-tested** on the studied PRC / CID `0x000B` / 512 GB handset, not all units or CIDs. Global `A171WWH.15-43` booted locked with Verified Boot `green` and 9/9 reported functional checks passed. |
+| Global Android 17 → China Android 17 restoration | **PASS on the same handset —** `A171WWH.42-35-16` reference XML completed (63 operations; 51/51 image MD5 preview matches), carrier `retcn` configured, **in-app** `oem lock` returned `OKAY`, and post-lock Android reported `ro.boot.flash.locked=1`, Verified Boot `green`, carrier `retcn`. China-ROM functional checklist not yet completed. |
+| Android 17 China → Android 16 Global conversion | **Not verified.** Studied builds have a known rollback conflict; the validated Global conversion was **Android 17 → Android 17**, not Android 16. |
+| OTA updates, alternate slot and failed-relock recovery | **Not verified** on the tested device; successful boot on slot A does not prove slot B or future OTA safety. |
+| Other Motorola/Lenovo models | **Not hardware-validated** by beta.1; see [compatibility guide](COMPATIBILITY.md). |
+| EDL/QFIL/QPST, MediaTek scatter, Unisoc PAC and OTA payload | **Unsupported flashing formats.** MediaTek manual bootloader locking is disabled when the chipset is identified as MediaTek. |
 
-RIL telemetry is diagnostic, not a full target rollback gate. Patch dates are not rollback counters. Exact-product preflight may block related regional variants. GPT and dynamic partition analysis are not implemented. Experimental live mode requires an explicitly unlocked bootloader, but unlocking does not establish compatibility. Automatic relocking remains disabled. A separate manual relock action is under development for independently verified original-region Qualcomm stock and the exact experimental AVR Global profile below; MediaTek, other cross-region and uncertain identities are blocked. MD5 checks confirm manifest consistency, not authenticity. Do not relock after unverified mixed firmware.
+**Important limitations:** RIL telemetry is diagnostic, not a complete anti-rollback safety check, and patch dates are not rollback counters. Flashing requires an unlocked bootloader and exact applicable preflight; model/region exceptions are narrowly scoped to reference builds. XML MD5 checks do not authenticate firmware origin. **Automatic relocking is disabled.** The separate **manual** bootloader lock action deliberately does **not** enforce firmware region, CID, rollback or completed-flash history; detected MediaTek processors are blocked, but unknown processors receive a warning rather than a definitive exclusion. A lock option being available does **not** mean firmware is safe to lock. Incompatible or mixed images can permanently brick a phone. See [compatibility guide](COMPATIBILITY.md) and [beta release notes](RELEASE_NOTES.md).
 
 ## Manual bootloader locking and verification (v1.2.3-dev.7)
 
