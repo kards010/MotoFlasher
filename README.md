@@ -9,6 +9,10 @@ An independent Windows firmware management utility designed for Motorola smartph
 
 > **Device support:** Not a universal Lenovo or Motorola flasher. A compatible firmware format is not proof that a particular device or build can be flashed safely. See the [device compatibility guide](COMPATIBILITY.md) before use.
 
+## User guide
+
+**New to MotoFlasher?** Start with the [MotoFlasher v1.2.3-beta.1 User Guide](USER_GUIDE.md). It covers installation and SHA-256 verification, Android ADB versus Fastboot modes, each GUI section, firmware XML loading, the **safe Flash Dry-Run Only** preview, logs, and high-risk bootloader controls. Read the [compatibility limitations](COMPATIBILITY.md) before considering any firmware write.
+
 ## Features
 
 - ADB/Fastboot detection, device telemetry, and read-only diagnostic commands.
