@@ -19,8 +19,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.6 - Motorola & Selected Lenovo Fastboot Utility"
-VERSION = "1.2.3-dev.6"
+APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.7 - Motorola & Selected Lenovo Fastboot Utility"
+VERSION = "1.2.3-dev.7"
 
 ARB_PROTECTED_PARTITIONS = {
     "partition",
@@ -544,23 +544,30 @@ def avr_global_relock_target(props, ril, super_size, receipt, command):
     return ("oem", "lock")
 
 
-def manual_lock_action(props, command):
-    """Deliberately non-restrictive manual lock; deny MediaTek or unknown chipset.
+def manual_lock_chipset(props):
+    """Classify reported processor markers; unknown is NOT proof of non-MediaTek."""
+    hw = " ".join(props.get(k, "") for k in
+                  ("cpu", "chipset", "processor", "platform", "soc", "ro.board.platform", "ro.hardware")).casefold()
+    if re.search(r"mediatek|\bmtk\b|dimensity|helio|kompanio|\bmt[0-9]{4}[a-z]?\b", hw):
+        return "mediatek"
+    if re.search(r"qualcomm|snapdragon|\b(?:sm|msm|sdm)[0-9]{4}\b", hw):
+        return "qualcomm"
+    return "unidentified"
 
-    No region, build, CID, RIL, partition, firmware, or session receipt checks.
-    Keep only platform exclusion and correct bootloader-mode/command targeting.
+
+def manual_lock_action(props, command):
+    """Explicit manual action: block detected MediaTek, not unrecognized CPUs.
+
+    No firmware region, CID, rollback, patch, partition, or flash-session gates.
+    An unrecognized processor remains a hardware risk; confirmation warns.
     """
     commands = {"oem lock": ("oem", "lock"), "flashing lock": ("flashing", "lock")}
     if command not in commands:
         raise ValueError("Select a supported manual lock command.")
     if props.get("is-userspace", "").strip().casefold() != "no":
         raise ValueError("Use bootloader Fastboot, not userspace Fastbootd or an unknown mode.")
-    hw = " ".join(props.get(k, "") for k in
-                  ("cpu", "chipset", "processor", "platform", "soc", "ro.board.platform", "ro.hardware")).casefold()
-    if re.search(r"mediatek|dimensity|helio|\bmt[0-9]{4}", hw):
+    if manual_lock_chipset(props) == "mediatek":
         raise ValueError("MediaTek manual bootloader locking is disabled.")
-    if not re.search(r"qualcomm|snapdragon|\b(?:sm|msm|sdm)[0-9]{4}", hw):
-        raise ValueError("Chipset unverified: cannot exclude MediaTek, so no lock command was sent.")
     if bootloader_state(props) == "LOCKED":
         raise ValueError("Bootloader already reports locked; no lock command needed.")
     return commands[command]
@@ -2180,15 +2187,20 @@ class MotoFlasherApp:
             else:
                 messagebox.showwarning(title, str(exc), parent=self.root)
 
-        def confirm(args):
+        def confirm(props, args):
+            unknown_processor_warning = (
+                "PROCESSOR NOT IDENTIFIED: the bootloader did not report a recognizable processor. "
+                "This could still be MediaTek. Verify the chipset independently before proceeding.\n\n"
+                if manual_lock_chipset(props) == "unidentified" else ""
+            )
             warning = (
                 "MANUAL BOOTLOADER LOCK — PERMANENT BRICK / DATA LOSS RISK\n\n"
                 "Flash Dry-Run Only does NOT simulate this manual locking action. "
                 "After you explicitly type LOCK BOOTLOADER, a REAL lock command will be sent.\n\n"
                 "This version does NOT require a matching firmware region, CID, build, "
-                "rollback values, partitions, ADB boot record, or same-session flash history "
-                "before manually sending a lock command. It only excludes MediaTek/unknown "
-                "chipsets and checks the selected Fastboot device and command.\n\n"
+                "rollback values, partitions, ADB boot record, or same-session flash history. "
+                "Only processors identified as MediaTek are blocked from manual locking.\n\n"
+                + unknown_processor_warning +
                 "The previously reported success on one XT2611-1 does not establish "
                 "compatibility on other firmware or devices. Cross-region, modified, "
                 "incomplete or mixed firmware can become permanently unbootable after lock. "
@@ -2224,9 +2236,10 @@ class MotoFlasherApp:
 
         def check():
             try:
-                _, args = fresh()
-                self._log("Qualcomm bootloader Fastboot detected; manual lock available without firmware or session gating. Device compatibility is NOT certified.", "warn")
-                self.root.after(0, lambda: confirm(args))
+                props, args = fresh()
+                processor = manual_lock_chipset(props)
+                self._log(f"Manual lock chipset classification: {processor}. Only detected MediaTek is excluded; unidentified chips are NOT verified safe.", "warn")
+                self.root.after(0, lambda: confirm(props, args))
             except Exception as exc:
                 self.root.after(0, lambda exc=exc: fail(exc))
                 self.root.after(0, self._finish_quick_command)

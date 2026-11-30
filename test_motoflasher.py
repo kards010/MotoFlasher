@@ -381,16 +381,26 @@ class ManualLockDev5Tests(unittest.TestCase):
             "ro.carrier": "other", "ro.build.fingerprint": "modified"})
         self.assertEqual(m.manual_lock_action(different, "oem lock"), ("oem", "lock"))
 
-    def test_mediatek_unknown_and_mode_exclusion(self):
-        for cpu in ("MT6989", "MediaTek Dimensity 9300", "Qualcomm MT6893", "", "unknown"):
+    def test_only_detected_mediatek_cpu_is_processor_block(self):
+        for cpu in ("MT6989", "MediaTek Dimensity 9300", "Qualcomm MT6893",
+                    "MTK", "Kompanio 1200", "Helio G99"):
             with self.subTest(cpu=cpu), self.assertRaises(ValueError):
                 m.manual_lock_action(dict(self.props, cpu=cpu), "oem lock")
+        for cpu in ("", "unknown", "Exynos 2400", "Tensor G4", "SM8845 1.0"):
+            with self.subTest(cpu=cpu):
+                props = dict(self.props, cpu=cpu)
+                self.assertEqual(m.manual_lock_action(props, "oem lock"), ("oem", "lock"))
+                self.assertEqual(m.manual_lock_chipset(props),
+                                 "qualcomm" if cpu.startswith("SM8845") else "unidentified")
         with self.assertRaises(ValueError):
             m.manual_lock_action(dict(self.props, **{"is-userspace": "yes"}), "oem lock")
         with self.assertRaises(ValueError):
             m.manual_lock_action(self.props, "oem unlock")
         with self.assertRaises(ValueError):
             m.manual_lock_action(dict(self.props, securestate="flashing_locked:SDP"), "oem lock")
+        with self.assertRaises(ValueError):
+            m.manual_lock_action(dict(self.props, cpu="SM8845 1.0",
+                                      chipset="MediaTek Dimensity"), "oem lock")
 
     def test_locked_boot_reference_report(self):
         data = {"sys.boot_completed": "1", "ro.boot.flash.locked": "1",

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.3-dev.7 — MediaTek-only processor exclusion in manual lock (unreleased)
+
+- Remove the requirement that the device be positively identified as Qualcomm. **Detected MediaTek** (including MTK, Dimensity, Helio and Kompanio) remains blocked; unknown/other processors are not automatically blocked, but receive an explicit processor-uncertainty warning before manual confirmation.
+- Retain exact manual-command selection, bootloader Fastboot targeting, an already-locked no-op, and typed irreversible-risk confirmation. Firmware/region/CID/rollback/session checks remain outside the manual lock path. Flash Dry-Run does not block Manual Lock. No hardware locking performed in CI.
+
 ## 1.2.3-dev.6 — Manual lock independent of flash Dry-Run (unreleased)
 
 - Fix default-on Flash Dry-Run wrongly blocking Section 3 manual `oem lock`. Rename checkbox to **Flash Dry-Run Only** and make confirmation explicitly warn that Manual Lock is REAL and independent of simulation.

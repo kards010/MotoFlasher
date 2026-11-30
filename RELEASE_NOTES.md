@@ -1,21 +1,22 @@
-# MotoFlasher by Kards v1.2.3-dev.6 — Experimental Windows prerelease
+# MotoFlasher by Kards v1.2.3-dev.7 — Experimental Windows prerelease
 
 **Release status:** Prepared for maintainer review; **not published** until the licensing/redistribution gate in [LICENSING.md](LICENSING.md) and Windows smoke testing are cleared. This is a development prerelease, not a stable firmware utility.
 
-**Source/build commit:** Pending dev.6 build verification.  
-**GitHub Actions:** Pending dev.6 build verification.  
-**Validated automated checks:** v1.2.3-dev.5 passed 61 offline tests and built successfully; dev.6 CI pending.  
+**Source/build commit:** Pending dev.7 build verification.  
+**GitHub Actions:** Pending dev.7 build verification.  
+**Validated automated checks:** v1.2.3-dev.5 passed 61 offline tests and built successfully; dev.7 CI pending.  
 **Binary status:** Unsigned Windows EXE; GitHub Actions artifacts are temporary and are not a permanent release asset.
 
-## Fix in v1.2.3-dev.6
+## Fixes in v1.2.3-dev.6 and dev.7
 
 - Flash-only Dry-Run no longer disables the manual locking workflow. The checkbox is explicitly labeled **Flash Dry-Run Only**; the separate Manual Lock action requires typing `LOCK BOOTLOADER` and warns it sends a REAL command regardless of the flash simulation setting. Already-locked devices receive a no-op status.
+- Only detected MediaTek processors are excluded from manual locking. Identified non-MediaTek processors and unrecognized processors are not excluded by the chipset filter; **unrecognized does not mean safe or non-MediaTek** and gets a separate warning.
 
 ## What's new since v1.2.2
 
 - Experimental reference China-to-Global and original-China restoration for the studied Legion Y70 2026 XT2611-1 using exact pinned Android 17 firmware XML profiles.
 - Exact already-Global `A171WWH.15-43` full XML reflash profile, including a tightly scoped `avr` Fastboot product vs `avr_g` XML model exception.
-- **Manual bootloader lock:** developer build allows user-directed `oem lock` and `flashing lock` for recognized Qualcomm devices without regional, CID, build, rollback or flash-history authorization. MediaTek and unrecognized chipsets remain blocked; a single Fastboot target and typed confirmation remain mandatory. **This significantly increases brick risk.**
+- **Manual bootloader lock:** developer build allows user-directed `oem lock` and `flashing lock` for devices without regional, CID, build, rollback or flash-history authorization. Detected MediaTek chips remain blocked; unidentified processors receive an extra risk warning; a single Fastboot target and typed confirmation remain mandatory. **This significantly increases brick risk.**
 - **Verify Locked Boot (ADB):** read-only report of Android boot completion, locked flag, Verified Boot color, firmware fingerprint, carrier and active slot. Reports are saved locally without serial numbers or IMEIs.
 - More explicit experimental confirmations, fixed Fastboot device targeting, reference-image hash checks, MD5 validation, rollback-warning handling and super-partition capacity checks during eligible flashing workflows.
 
@@ -34,11 +35,11 @@ On 2026-11-28, one tester reported successful full Global XML flashing using Mot
 
 ## Proposed prerelease publication
 
-Release tag: `v1.2.3-dev.6`  
-Release title: `MotoFlasher by Kards v1.2.3-dev.6 (Experimental Prerelease)`  
+Release tag: `v1.2.3-dev.7`  
+Release title: `MotoFlasher by Kards v1.2.3-dev.7 (Experimental Prerelease)`  
 Prerelease: **Yes**; Latest stable: **No**  
-Target: dev.6 commit once GitHub Actions confirms its checks.
+Target: dev.7 commit once GitHub Actions confirms its checks.
 
-After clearing the licensing/attribution requirements and locally smoke-testing the EXE, attach `MotoFlasher_by_Kards.exe`, `SHA256SUMS.txt` and the relevant third-party redistribution notices. Use the successful dev.6 Actions build after its completion and compare EXE SHA-256 to the checksum file before upload. Do not substitute the old dev.5 binary. Do not include user logs, device identifiers, proprietary firmware or unlock keys.
+After clearing the licensing/attribution requirements and locally smoke-testing the EXE, attach `MotoFlasher_by_Kards.exe`, `SHA256SUMS.txt` and the relevant third-party redistribution notices. Use the successful dev.7 Actions build after its completion and compare EXE SHA-256 to the checksum file before upload. Do not substitute the old dev.5 binary. Do not include user logs, device identifiers, proprietary firmware or unlock keys.
 
 **Maintainer release gate:** confirm rights to original source/derivatives and each distributed binary component, required notices and dependency licensing, Windows runtime smoke test, and the final release assets' checksums. See [LICENSING.md](LICENSING.md) and [PUBLISHING.md](PUBLISHING.md).
