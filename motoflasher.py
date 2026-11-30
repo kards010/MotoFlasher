@@ -19,8 +19,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.5 - Motorola & Selected Lenovo Fastboot Utility"
-VERSION = "1.2.3-dev.5"
+APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.6 - Motorola & Selected Lenovo Fastboot Utility"
+VERSION = "1.2.3-dev.6"
 
 ARB_PROTECTED_PARTITIONS = {
     "partition",
@@ -1187,7 +1187,7 @@ class MotoFlasherApp:
 
         f_opts = tk.Frame(sec5, bg="#f0f0f0")
         f_opts.pack(fill="x", pady=(0, 6))
-        tk.Checkbutton(f_opts, text="Dry-Run Mode (Simulate)", variable=self.dry_run_var, bg="#f0f0f0", font=("Segoe UI", 9)).pack(side="left", padx=(0, 12))
+        tk.Checkbutton(f_opts, text="Flash Dry-Run Only", variable=self.dry_run_var, bg="#f0f0f0", font=("Segoe UI", 9)).pack(side="left", padx=(0, 12))
         tk.Checkbutton(f_opts, text="Enforce MD5 (Live)", state="disabled", variable=self.enforce_md5_var, bg="#f0f0f0", font=("Segoe UI", 9)).pack(side="left")
         tk.Checkbutton(f_opts, text="Stop on Error (Live)", state="disabled", variable=self.stop_on_error_var, bg="#f0f0f0", font=("Segoe UI", 9)).pack(side="right")
 
@@ -2143,9 +2143,9 @@ class MotoFlasherApp:
         self._run_quick_cmd(["oem", "unlock", key])
 
     def safe_relock_bootloader(self) -> None:
-        if self.dry_run_var.get():
-            messagebox.showinfo("Dry-Run enabled", "No lock command sent. Disable Dry-Run to request a manually confirmed lock.", parent=self.root)
-            return
+        # Flash Dry-Run is intentionally independent of the explicit Manual
+        # Lock command. Never silently execute: the user must separately type
+        # LOCK BOOTLOADER after the app checks the selected Fastboot device.
         target = self._quick_target()
         if not target:
             return
@@ -2174,11 +2174,17 @@ class MotoFlasherApp:
 
         def fail(exc):
             self._log(f"Manual bootloader lock not sent or uncertain: {exc}", "error")
-            messagebox.showwarning("Manual lock not completed", str(exc), parent=self.root)
+            title = "Bootloader already locked" if "already reports locked" in str(exc) else "Manual lock not completed"
+            if title == "Bootloader already locked":
+                messagebox.showinfo(title, "The selected phone already reports LOCKED. No second lock command is necessary or sent.", parent=self.root)
+            else:
+                messagebox.showwarning(title, str(exc), parent=self.root)
 
         def confirm(args):
             warning = (
                 "MANUAL BOOTLOADER LOCK — PERMANENT BRICK / DATA LOSS RISK\n\n"
+                "Flash Dry-Run Only does NOT simulate this manual locking action. "
+                "After you explicitly type LOCK BOOTLOADER, a REAL lock command will be sent.\n\n"
                 "This version does NOT require a matching firmware region, CID, build, "
                 "rollback values, partitions, ADB boot record, or same-session flash history "
                 "before manually sending a lock command. It only excludes MediaTek/unknown "

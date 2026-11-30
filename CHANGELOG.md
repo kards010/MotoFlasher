@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3-dev.6 — Manual lock independent of flash Dry-Run (unreleased)
+
+- Fix default-on Flash Dry-Run wrongly blocking Section 3 manual `oem lock`. Rename checkbox to **Flash Dry-Run Only** and make confirmation explicitly warn that Manual Lock is REAL and independent of simulation.
+- Keep explicit typed confirmation, unique Fastboot target, bootloader mode, MediaTek/unknown chipset exclusion, and already-locked no-op. No automatic locking, flashing, data erase, reboot or retry.
+- Regression test that flash dry-run does not block opening the manual lock check, while no command is sent without confirmation. On-device locking was **not** retested; one user-confirmed locked green Global boot remains the sole hardware report.
+
 ## 1.2.3-dev.5 — Manual Qualcomm relock and read-only verification (unreleased)
 
 - Manual lock no longer checks firmware region, original carrier, CID, build fingerprint, RIL, super partition, prior flash, or an ADB boot receipt. It excludes MediaTek/unknown chipset, requires bootloader Fastboot and one selected device, and retains typed risk confirmation. No automatic lock/reboot/erase/retry; **increased brick risk** compared with earlier development builds.

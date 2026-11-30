@@ -1,11 +1,15 @@
-# MotoFlasher by Kards v1.2.3-dev.5 — Experimental Windows prerelease
+# MotoFlasher by Kards v1.2.3-dev.6 — Experimental Windows prerelease
 
 **Release status:** Prepared for maintainer review; **not published** until the licensing/redistribution gate in [LICENSING.md](LICENSING.md) and Windows smoke testing are cleared. This is a development prerelease, not a stable firmware utility.
 
-**Source/build commit:** `9ccb143c5b0ab2639b6838316a95f3b646b46965`  
-**GitHub Actions:** https://github.com/kards010/MotoFlasher/actions/runs/46149854590  
-**Validated automated checks:** 61 offline tests passed, Windows x64 executable built, published artifact checksum verified by CI.  
-**Binary status:** Unsigned Windows EXE; built artifact is retained temporarily by GitHub Actions, not a permanent release asset.
+**Source/build commit:** Pending dev.6 build verification.  
+**GitHub Actions:** Pending dev.6 build verification.  
+**Validated automated checks:** v1.2.3-dev.5 passed 61 offline tests and built successfully; dev.6 CI pending.  
+**Binary status:** Unsigned Windows EXE; GitHub Actions artifacts are temporary and are not a permanent release asset.
+
+## Fix in v1.2.3-dev.6
+
+- Flash-only Dry-Run no longer disables the manual locking workflow. The checkbox is explicitly labeled **Flash Dry-Run Only**; the separate Manual Lock action requires typing `LOCK BOOTLOADER` and warns it sends a REAL command regardless of the flash simulation setting. Already-locked devices receive a no-op status.
 
 ## What's new since v1.2.2
 
@@ -30,11 +34,11 @@ On 2026-11-28, one tester reported successful full Global XML flashing using Mot
 
 ## Proposed prerelease publication
 
-Release tag: `v1.2.3-dev.5`  
-Release title: `MotoFlasher by Kards v1.2.3-dev.5 (Experimental Prerelease)`  
+Release tag: `v1.2.3-dev.6`  
+Release title: `MotoFlasher by Kards v1.2.3-dev.6 (Experimental Prerelease)`  
 Prerelease: **Yes**; Latest stable: **No**  
-Target: exact tested commit `9ccb143c5b0ab2639b6838316a95f3b646b46965`.
+Target: dev.6 commit once GitHub Actions confirms its checks.
 
-After clearing the licensing/attribution requirements and locally smoke-testing the EXE, attach `MotoFlasher_by_Kards.exe`, `SHA256SUMS.txt` and the relevant third-party redistribution notices. Use the verified build from https://github.com/kards010/MotoFlasher/actions/runs/46149854590/artifacts/15264998200 and compare EXE SHA-256 to the checksum file before upload. Do not include user logs, device identifiers, proprietary firmware or unlock keys.
+After clearing the licensing/attribution requirements and locally smoke-testing the EXE, attach `MotoFlasher_by_Kards.exe`, `SHA256SUMS.txt` and the relevant third-party redistribution notices. Use the successful dev.6 Actions build after its completion and compare EXE SHA-256 to the checksum file before upload. Do not substitute the old dev.5 binary. Do not include user logs, device identifiers, proprietary firmware or unlock keys.
 
 **Maintainer release gate:** confirm rights to original source/derivatives and each distributed binary component, required notices and dependency licensing, Windows runtime smoke test, and the final release assets' checksums. See [LICENSING.md](LICENSING.md) and [PUBLISHING.md](PUBLISHING.md).

@@ -438,12 +438,19 @@ class RelockPreflightTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 m.relock_identity(dict(self.props, **change), self.original, "oem lock")
 
-    def test_dry_run_never_starts_relock(self):
+    def test_flash_dry_run_does_not_block_manual_lock_check(self):
+        # The flash-only simulate option must not suppress the separately
+        # requested manual lock check; no command is sent before confirmation.
         app = Mock()
         app.dry_run_var.get.return_value = True
-        with patch.object(m.messagebox, "showinfo"):
+        app._quick_target.return_value = ("fastboot", "TEST")
+        with patch.object(m.threading, "Thread") as thread:
             m.MotoFlasherApp.safe_relock_bootloader(app)
-        app._quick_target.assert_not_called()
+        app._quick_target.assert_called_once()
+        app._run_subprocess.assert_not_called()
+        thread.assert_called_once()
+        thread.return_value.start.assert_called_once()
+        app.dry_run_var.get.assert_not_called()
 
     def test_manual_lock_action_not_restricted_by_prior_flash(self):
         # The manual lock primitive has no session or flash-history input.
