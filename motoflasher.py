@@ -19,8 +19,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.11 - Motorola & Selected Lenovo Fastboot Utility"
-VERSION = "1.2.3-dev.11"
+APP_TITLE = "MotoFlasher by Kards v1.2.3-beta.1 - Motorola & Selected Lenovo Fastboot Utility"
+VERSION = "1.2.3-beta.1"
 
 ARB_PROTECTED_PARTITIONS = {
     "partition",

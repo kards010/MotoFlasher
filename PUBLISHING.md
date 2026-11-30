@@ -1,31 +1,15 @@
-# Maintainer publishing guide
+# MotoFlasher v1.2.3-beta.1 — maintainer publication checklist
 
-This package is prepared for `https://github.com/kards010/MotoFlasher`. No remote changes have been made. Start in a private repository or private staging environment until the licensing questions in LICENSING.md are resolved. Do not upload this source publicly before that clearance.
+**Status:** Prepared experimental beta *candidate*, not yet published as a GitHub Release. The old published `v1.2.2` prerelease remains the latest public release.
 
-1. Extract this ZIP. The repository files are at its root; keep hidden `.github` and `.gitignore` files.
-2. Install Git for Windows. From CMD, clone your existing repository into a new folder:
+**Release gate:** [LICENSING.md](LICENSING.md) still flags unresolved original MotoFlashPro-derived source provenance, distribution permission, third-party notices, and logo rights. **Do not publish source or binary release assets until the maintainer has reviewed and cleared these rights.** Also verify required Python, Tcl/Tk and PyInstaller notices and file licenses.
 
-   ```bat
-   git clone https://github.com/kards010/MotoFlasher.git MotoFlasher-repo
-   cd MotoFlasher-repo
-   git checkout -b prepare-v1.2.2
-   ```
+1. Review the exact one-handset evidence and limitations in [COMPATIBILITY.md](COMPATIBILITY.md) and [RELEASE_NOTES.md](RELEASE_NOTES.md). This is NOT a universal Lenovo/Motorola flashing approval. Some manual lock paths skip firmware compatibility checks and may brick devices.
+2. Confirm all redistribution permissions; add a LICENSE/NOTICE package only if justified by those permissions. Do not include proprietary firmware, third-party drivers/platform-tools, personal logs, device identifiers, unlock keys or unlicensed icons.
+3. Run GitHub Actions `Windows build and offline tests` on the `1.2.3-beta.1` source commit. Confirm 76 automated offline tests, Windows EXE build, checksum generation and verification all pass.
+4. Download the workflow's `MotoFlasher-Windows-x64` ZIP. Extract `MotoFlasher_by_Kards.exe` and `SHA256SUMS.txt`. Check with Windows `certutil -hashfile MotoFlasher_by_Kards.exe SHA256`.
+5. Smoke-test the actual EXE on Windows: startup; Fastboot detection and ADB detection; mode-aware Reboot Bootloader confirmation; dry-run plan without writes; lock button confirmation with **cancel**, not an unnecessary real lock; MD5 checks; local logs and read-only verification. The dev.11 live China conversion and lock success do **not** replace smoke testing the repackaged beta EXE.
+6. After all gates are cleared, go to https://github.com/kards010/MotoFlasher/releases/new and create unused tag `v1.2.3-beta.1` against the **exact tested beta commit**. Title: `MotoFlasher by Kards v1.2.3-beta.1 (Experimental Beta)`. Select **Set as a pre-release**. Use the public sections of RELEASE_NOTES.md, attach the tested EXE, checksum and all notices. Confirm release checksum, tag and asset access after publishing.
+7. Track first beta feedback per device SKU, XML build, region, chipset, bootloader state, Android boot status and required pass/fail outcomes. Remove serials/IMEIs/UIDs from shared logs.
 
-3. Copy the extracted package contents into `MotoFlasher-repo`. Review any existing README before replacing it. Check the licensing requirements. When cleared, add the correct LICENSE and required notices, and update the README's licensing statement.
-4. Review exactly what will be committed. Avoid logs, credentials, proprietary assets and firmware.
-
-   ```bat
-   git add .
-   git status
-   git diff --cached --stat
-   git commit -m "Prepare MotoFlasher v1.2.2 beta"
-   git push -u origin prepare-v1.2.2
-   ```
-
-5. Open a pull request to main, review the diff, and merge only when satisfied. If Actions are enabled, the supplied workflow runs tests and compiles a Windows x64 candidate. It never publishes a release automatically. You can also use Actions > Windows build and offline tests > Run workflow after merging.
-6. Download the `MotoFlasher-Windows-x64` artifact from a successful Actions run. Test the EXE on Windows with Dry-Run. Verify the SHA-256 with `certutil -hashfile MotoFlasher_by_Kards.exe SHA256` and compare with SHA256SUMS.txt.
-7. On the Releases page, create tag `v1.2.2` on the exact tested commit (check that the tag is unused), mark it as pre-release, paste the public portion of RELEASE_NOTES.md, attach the EXE, checksum, and required notices. Publish only after licensing and testing are complete.
-
-Suggested repository description: Independent Windows Fastboot utility for Motorola and Lenovo devices with XML automation, checksum verification and diagnostics.
-
-Suggested topics: motorola, lenovo, fastboot, adb, android, firmware, python, tkinter, windows.
+The repository workflow deliberately uses `contents: read` and does **not** publish releases automatically. Downloadable Actions artifacts expire; they are not a substitute for a public GitHub Release.

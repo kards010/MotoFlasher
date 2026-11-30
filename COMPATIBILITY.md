@@ -1,6 +1,6 @@
 # Device and firmware compatibility
 
-**Scope: v1.2.2 public beta; v1.2.3-dev.5 experimental development and one-device hardware report**
+**Scope: v1.2.2 public prerelease; v1.2.3-beta.1 experimental beta candidate, with one-device hardware evidence**
 
 MotoFlasher implements Motorola-style Fastboot XML firmware workflows. Some Lenovo phones share this firmware architecture; many others do not. A Qualcomm chipset, a working Fastboot connection, or a similar model name alone does not establish flashing compatibility.
 
@@ -22,7 +22,7 @@ These are research candidates, not a live-flashing approval list. No additional 
 
 | Device | Model / platform | Evidence and current status |
 | --- | --- | --- |
-| Legion Y70 (2026) | XT2611-1 / avr; China firmware avr_cn | Manufacturer-style XML packages analyzed; historical v1.0 stock Fastboot sequence completed, but successful Android boot was not independently established. Current beta not hardware-validated. Exact-product stock preflight may block avr versus avr_cn; v1.2.3-dev includes a narrow experimental original-China restoration exception for the studied 512 GB XT2611-1 build, plus a narrowly scoped experimental China-to-Global A171WWH.15-43 profile. No general cross-region compatibility; dev.4 also recognizes the exact already-Global A171WWH.15-43 full stock reflash (avr versus avr_g), provided the phone is unlocked and all pinned checks pass; dev.3 added a fresh-ADB exact-Global-boot alternative after app restart for experimental manual relock; it still cannot establish manufacturer trust or safe locked boot. See README. |
+| Legion Y70 (2026) | XT2611-1 / avr / SM8845 / China PRC CID 0x000B / 512 GB | **One handset hardware-tested**: Global Android 17 A171WWH.15-43 with locked green boot and 9/9 reported functional checks; China restoration A171WWH.42-35-16 via MotoFlasher dev.11 full XML, `retcn`, successful **in-app** `oem lock`, post-lock boot, `ro.boot.flash.locked=1`, Verified Boot `green`. These are exact-build single-unit reports only. OTA, slot B, other CIDs, failed-boot recovery and broader firmware compatibility unverified. See validation record below. |
 | K12 Pro | XT2091-7 / XT2091-8, cebu | Candidate; related device platform and public firmware listings. Exact XML contents and beta hardware behavior not validated. |
 | K12 Note | XT2083-4, guamp | Candidate; public firmware listings. Exact XML and hardware behavior not validated. |
 | K13 Note | XT2127-3, capri (documented variant) | Candidate; exact XML and hardware behavior not validated. Other SKUs must be assessed separately. |
@@ -49,7 +49,15 @@ These links are for device identification and firmware-format research, not endo
 
 **Legion Y70 2026 / XT2611-1 / avr, PRC, CID 0x000B, 512 GB:** The tester completed China-to-Global A171WWH.15-43 flashing, later the exact Global-to-Global full XML flash, and issued `fastboot oem lock` **manually in CMD**. Bootloader returned `Bootloader is now locked`. After boot, Android reported `ro.boot.flash.locked=1`, Verified Boot `green`, the expected `avr_g` fingerprint, and `teleu` carrier. All nine reported functional checks passed (calls, mobile data, Wi-Fi/Bluetooth, front/rear cameras, biometrics, GPS, Google services, charging/audio, and stability). **No OTA or slot B testing.** This is a user-reported sample, not a general approval for cross-region relock, other CIDs, or other devices. The software's manual lock flow did not issue the successful hardware lock.
 
-In v1.2.3-dev.5, **manual Qualcomm lock is user-directed without firmware/region/rollback/CID/session restrictions**, unlike flashing preflight. MediaTek and unidentifiable chipsets remain blocked; device targeting and typed confirmation remain. Verify Locked Boot (ADB) provides a read-only local report, not proof of future boot or universal trust.
+In v1.2.3-beta.1, **manual locking deliberately omits firmware/region/rollback/CID/session checks** while retaining single-device targeting, bootloader mode and typed confirmation. **Detected MediaTek processors are blocked; unrecognized processors are not blocked by the processor filter and receive an additional warning.** The app cannot establish that an unidentified chipset is non-MediaTek or that locking is safe. Verify Locked Boot (ADB) is a read-only Android-property report, not an independent certificate of firmware origin or future recoverability.
+
+## Beta.1 hardware evidence — 2026-11-30
+
+On one XT2611-1, MotoFlasher dev.11 executed the full `avr_cn` Android 17 A171WWH.42-35-16 restoration, with 51/51 preview image MD5 matches and command completion. The user set carrier `retcn`; the app sent `fastboot oem lock` and received `Bootloader is now locked` / `OKAY`. Post-lock the phone booted Android; fresh Fastboot reported China `avr_cn` bootloader, `flashing_locked:SDP`, enforcing verity and `retcn`. Separate user ADB readings were `ro.boot.flash.locked=1`, `ro.boot.verifiedbootstate=green`, `ro.carrier=retcn`.
+
+**Limitation:** In this test, the lock occurred before an independently documented boot of the newly flashed China ROM, so the successful result should not be treated as a safe procedure for others. No China functional checklist or OTA installation result has been submitted. The prior Global result and 9/9 PASS functionality belong to the Global build, **not to the current China build**.
+
+Beta.1 retains intentionally permissive **manual** locking on non-detected-MediaTek devices. This does not ensure signed firmware, rollback integrity or device recovery; even a detected chipset or green boot on one sample is not a universal safety guarantee.
 
 ## Fastboot detection versus lock state
 

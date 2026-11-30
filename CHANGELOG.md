@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.3-beta.1 — Hardware-validated experimental beta candidate (not publicly released)
+
+- Brand the tested dev.11 source as `1.2.3-beta.1` with no behavior changes to flashing or bootloader commands. All 76 pre-beta offline tests passed on dev.11; beta candidate CI must also pass.
+- Record one XT2611-1 global-to-China Android 17 (`A171WWH.42-35-16`) restoration via the app, 51/51 image MD5 preview checks, completed full XML operation sequence, successful in-app `fastboot oem lock`, post-lock ADB boot and original China bootloader, plus user-confirmed `ro.boot.flash.locked=1`, Verified Boot `green`, carrier `retcn`.
+- Preserve separate earlier Global (`A171WWH.15-43`) locked green boot and nine reported functional PASS results. China functional tests, OTA, slot B, other CID/builds, MediaTek and recovery remain unverified. Some relock paths deliberately do not verify firmware compatibility; this can permanently brick a device.
+- **No GitHub Release or permanent binary release asset is published by this commit.** Require maintainer redistribution-rights clearance, attribution notices and local Windows smoke testing before publishing.
+
+
 ## 1.2.3-dev.11 — Reboot Bootloader works from Android ADB (unreleased)
 
 - Fix toolbar **Reboot Bootloader** and Device menu **Reboot to Bootloader** calling Fastboot-only commands while the phone is in Android ADB mode. Both now route to the existing explicit ADB confirmation and fresh authorized single-device verification, or use Fastboot reboot when already in bootloader mode.

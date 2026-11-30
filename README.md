@@ -1,6 +1,6 @@
 # MotoFlasher by Kards
 
-**v1.2.3-dev.11 · Windows x64 · Development source (not released)**
+**v1.2.3-beta.1 · Windows x64 · Experimental beta candidate (public release pending)**
 
 An independent Windows firmware management utility designed for Motorola smartphones and selected Lenovo smartphones using Motorola-compatible Fastboot XML firmware packages. Built with Python and Tkinter. Developed as a community project by Kards, with AI-assisted development.
 
@@ -19,7 +19,7 @@ An independent Windows firmware management utility designed for Motorola smartph
 - Official bootloader unlock workflow, masked unlock data, and carrier configuration tools.
 - Experimental legacy downgrade planning with selectable GPT/bootloader and vbmeta handling. This is not verified anti-rollback protection.
 
-## Fastboot detection and locked-state troubleshooting (dev.11)
+## Fastboot detection and locked-state troubleshooting (beta.1)
 
 **v1.2.3-dev.11 makes both the toolbar **Reboot Bootloader** button and the Device menu **Reboot to Bootloader** item context-aware: from Android ADB they invoke the separately confirmed, single-device `adb reboot bootloader` flow; from Fastboot they use targeted `fastboot reboot-bootloader`. Neither queues a lock, unlock, flash or reboot across a device-state change. The existing **Enter Fastboot (ADB)...** button remains available.
 
@@ -33,7 +33,7 @@ A phone that is `flashing_locked:SDP` is **connected in Fastboot but LOCKED**. T
 
 ### Portable Windows build
 
-Download the public beta EXE and its SHA-256 file from [v1.2.2 Releases](https://github.com/kards010/MotoFlasher/releases/tag/v1.2.2). The executable is currently not code-signed. Verify its hash before running. The GitHub source archive does not contain the compiled application.
+**v1.2.3-beta.1 is a candidate, not a published public release.** A successful GitHub Actions run on the beta commit produces the Windows x64 EXE and matching `SHA256SUMS.txt` in a short-lived workflow artifact. See [Windows build and offline tests](https://github.com/kards010/MotoFlasher/actions/workflows/windows-build.yml). The existing published [v1.2.2 prerelease](https://github.com/kards010/MotoFlasher/releases/tag/v1.2.2) is an older build and does not contain the beta.1 changes. The beta binary is unsigned. **Publishing beta.1 as an attached GitHub Release remains conditional on rights/attribution checks in [LICENSING.md](LICENSING.md) and a Windows EXE smoke test.**
 
 Install [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) and the [Motorola USB drivers](https://en-us.support.motorola.com/app/usb-drivers) separately. Extract the tools to a trusted directory and select the Fastboot executable in the app if it is not on PATH.
 
@@ -112,6 +112,16 @@ On XT2611-1 after the exact Global A171WWH.15-43 booted once, Fastboot still rep
 The exact A171WWH.15-43 Global full flashfile has 52 operations, 40 images and 26 super chunks. The new profile is limited to the studied XT2611-1 / avr / SM8845 / 512 GB / PRC / CID 0x000B on original China A171WWH.42-35-16 with explicit unlocked bootloader Fastboot and RIL 0/2 both 5. It checks the pinned manifest, seven critical SHA-256 values, all XML MD5s, expected target patch, sparse structures and initial super capacity (26 GiB). After the GPT operation it requires the device to report 20 GiB before proceeding; super transfers use AOSP Fastboot -S 256 MiB. A rollback warning or command error stops the regional sequence. No automatic reboot, lock or retry. A failure after GPT has written may leave the device incomplete.
 
 Use only after independent firmware authenticity, hardware, partition, low-level rollback and recovery checks. The Global manifest CID 0x0032 differs from the device CID 0x000B, the regional bootloader is an older build and the radio bundle erases modemst1/2. Matching AVB counters and hashes are not proof of safety; live behavior is untested. Dry-Run remains default. For an independently validated experiment the exact full flashfile requires normal vbmeta, legacy Safe Skip OFF, all operations enabled and typed EXPERIMENTAL GLOBAL confirmation. After command completion, teleu carrier configuration is separate and OTA/network operation is not guaranteed. Remain unlocked unless all independent relock compatibility checks are established. Experimental Global relock accepts an observed ADB boot on the exact Global build, teleu, unlocked state and active slot, including after restarting the app. The new session must refresh the phone while Android is running; the ADB observation is temporary and is NOT proof that flashing completed, that the manufacturer trusts this region/CID, or that both boot slots are intact. A flash attempted and left incomplete in the CURRENT app session cannot qualify by merely observing a boot. The exact-reference RIL, super and boot identity checks remain available as independent diagnostics for cautious users, but dev.7 manual locking no longer requires them, nor the ADB flash receipt. Choose oem lock and type LOCK BOOTLOADER only after personally checking manufacturer trust, compatible stock firmware, rollback safety and recovery access. No automatic locking, erase, reboot or retry. A successful unlocked boot does not establish safe locked boot. A restart loses prior boot observations; run Verify Locked Boot (ADB) on Android after a user-directed lock to capture current state. Use the original-China restoration profile to return to factory stock only if independently compatible.
+
+## Beta.1 hardware validation record — 30 November 2026
+
+**Single-user, single-handset validation:** Lenovo Legion Y70 2026, XT2611-1, Qualcomm SM8845, China PRC hardware CID `0x000B`, UFS 512 GB. These are not generalized compatibility claims.
+
+- **Global Android 17 (`A171WWH.15-43`, `avr_g`, carrier `teleu`):** Complete regional flash and later exact Global reflash reported successful. On 2026-11-28, the tester manually issued `fastboot oem lock` outside MotoFlasher; Android booted with `ro.boot.flash.locked=1`, `ro.boot.verifiedbootstate=green`. All **nine** reported functional tests passed (calls, SIM/data, wireless, cameras, biometrics, GPS, Google services, charging/audio, and normal-use stability).
+- **Return to China Android 17 (`A171WWH.42-35-16`, `avr_cn`, carrier `retcn`):** On 2026-11-30, MotoFlasher v1.2.3-dev.11 loaded 63 XML steps, reported **51/51** image MD5 preview checks, ran the full restoration sequence without reported command failures, applied `retcn`, and **issued `fastboot oem lock` inside the app**. The bootloader replied `Bootloader is now locked` and `OKAY`. After the lock, the device was observed online via ADB and subsequently reported original `avr_cn` bootloader, `flashing_locked:SDP`, and `verity-state: enforcing (0)`. The tester separately queried Android and confirmed `ro.boot.flash.locked=1`, `ro.boot.verifiedbootstate=green`, and `ro.carrier=retcn`. **The China-ROM nine-function checklist has not yet been repeated.**
+- The China restoration log shows the lock occurring **before an independently recorded Android test boot** for that restoration. The resulting boot succeeded, but the beta must not interpret this ordering as a safe general relock sequence.
+
+**Still unverified:** OTA download/install, slot B locked boot, manufacturer trust for other CID/build combinations, recovery after an unsuccessful relock, other Motorola/Lenovo phones, and all MediaTek cross-region flows. No unlock keys, serial numbers, IMEIs, individual log files or proprietary firmware are distributed. No automatic lock is performed by MotoFlasher.
 
 ## Single-device hardware test record — 28 November 2026
 
