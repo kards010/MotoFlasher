@@ -316,6 +316,42 @@ class DeviceRefreshTests(unittest.TestCase):
         self.assertEqual(binary.replace("\\", "/").casefold(), "c:/adb/fastboot.exe")
         self.assertEqual([c.args[0][-1] for c in app._run_subprocess.call_args_list], ["devices", "devices"])
 
+    def test_empty_fastboot_list_is_not_logged_as_failure(self):
+        app = self.app()
+        app._log = Mock()
+        app._run_subprocess = Mock(return_value=(0, ""))
+        with patch.object(m.Path, "is_file", return_value=False):
+            _, serial, ambiguous = app._probe_fastboot_connection("fake-fastboot", silent=False)
+        self.assertIsNone(serial)
+        self.assertFalse(ambiguous)
+        self.assertFalse(any("Trying another known tool" in c.args[0]
+                             for c in app._log.call_args_list))
+        app._log.assert_not_called()
+
+    def test_android_adb_mode_report_after_empty_fastboot(self):
+        app = self.app()
+        app._log = Mock()
+        app._probe_fastboot_connection = Mock(return_value=("fake-fastboot", None, False))
+        app.adb_path = "fake-adb"
+        app.restoration_receipts = {}
+        app.relock_session_blocks = set()
+        app.device_patch_cache = {}
+        app.last_logged_device_key = None
+        def fake(cmd, **kwargs):
+            if cmd == ["fake-adb", "devices"]:
+                return 0, "List of devices attached\nTESTDEVICE\tdevice\n"
+            if cmd[-2:] == ["getprop", "ro.boot.flash.locked"]:
+                return 0, "1"
+            return 0, ""
+        app._run_subprocess = Mock(side_effect=fake)
+        app._refresh_device_impl("fake-fastboot", silent=False)
+        self.assertTrue(any("Android (ADB) detected." in c.args[0]
+                            for c in app._log.call_args_list))
+        self.assertTrue(any("fake-adb" == c.args[0][0]
+                            for c in app._run_subprocess.call_args_list))
+        self.assertFalse(any("fastboot" in c.args[0][0].lower()
+                             for c in app._run_subprocess.call_args_list))
+
     def test_multiple_devices_prevents_fallback(self):
         app = self.app()
         app._log = Mock()

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3-dev.9 — Clear Android-versus-Fastboot mode reporting (unreleased)
+
+- Treat `fastboot devices` returning exit code 0 with no listed device as a normal empty result, not an error. Suppress the repeated misleading `Trying another known tool if installed` message.
+- Once an authorized ADB device is found, explain that Android mode is active and Fastboot is expected to show no device. Report a no-device warning only if neither Fastboot nor authorized ADB can find one. No lock, unlock, flash or reboot is issued for detection.
+- Add offline regression coverage for empty Fastboot output and ADB-mode detection; no physical phone modification or unlocking.
+
 ## 1.2.3-dev.8 — Windows Fastboot detection recovery (unreleased)
 
 - Treat an outdated OFFLINE/ADB GUI cache as a signal to start a **read-only refresh**, not a definitive no-device failure. Users retry the selected action after a new FASTBOOT detection; no writes are queued or executed during recovery.

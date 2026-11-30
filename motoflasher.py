@@ -19,8 +19,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.8 - Motorola & Selected Lenovo Fastboot Utility"
-VERSION = "1.2.3-dev.8"
+APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.9 - Motorola & Selected Lenovo Fastboot Utility"
+VERSION = "1.2.3-dev.9"
 
 ARB_PROTECTED_PARTITIONS = {
     "partition",
@@ -1467,9 +1467,12 @@ class MotoFlasherApp:
                     self._log("Selected Fastboot tool found no device. C:/adb/fastboot.exe detected one; "
                               "using this verified tool for the current session.", "warn")
                 return binary, serials[0], False
-            if not silent:
-                self._log(f"Fastboot probe found no single device with: {binary} "
-                          f"(exit {rc}). Trying another known tool if installed.", "info")
+            # Empty output with rc=0 is normal when the device is in
+            # Android (ADB). Do not misleadingly call it a Fastboot error;
+            # the caller checks ADB next and reports the actual mode.
+            if rc != 0 and not silent:
+                self._log(f"Fastboot devices query did not complete successfully "
+                          f"with {binary} (exit {rc}); checking other available modes.", "warn")
         return selected, None, False
 
     def _refresh_device_impl(self, fb, silent: bool = False) -> None:
@@ -1576,6 +1579,10 @@ class MotoFlasherApp:
                     break
 
         if adb_serial:
+            if not silent:
+                self._log("Android (ADB) detected. No Fastboot device is expected while "
+                          "Android is running; boot into bootloader Fastboot for Fastboot actions. "
+                          "No command was sent to change device mode.", "info")
             receipt = self.restoration_receipts.get(adb_serial)
             _, prod = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "ro.product.device"], log_output=False, timeout=5)
             _, car = self._run_subprocess([adb, "-s", adb_serial, "shell", "getprop", "ro.carrier"], log_output=False, timeout=5)
@@ -1646,6 +1653,9 @@ class MotoFlasherApp:
             self.root.after(0, _apply_adb)
             return
 
+        if not silent:
+            self._log("No single Fastboot device and no authorized Android ADB device detected. "
+                      "Check phone mode, USB authorization, selected tools and cable.", "warn")
         self.root.after(0, self._set_offline)
 
     def _refresh_device_labels(self) -> None:
