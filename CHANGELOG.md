@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3-dev.8 — Windows Fastboot detection recovery (unreleased)
+
+- Treat an outdated OFFLINE/ADB GUI cache as a signal to start a **read-only refresh**, not a definitive no-device failure. Users retry the selected action after a new FASTBOOT detection; no writes are queued or executed during recovery.
+- Probe the configured Fastboot executable first, then the known working `C:/adb/fastboot.exe` if available; never choose from ambiguous multi-device lists. Recheck if a user changes the executable, and normalize duplicate/mixed-case device output.
+- Show connected **LOCKED** Fastboot devices without confusing lock state with connection state. Do not permit live firmware flashing on a locked device. Add offline regression tests.
+
 ## 1.2.3-dev.7 — MediaTek-only processor exclusion in manual lock (unreleased)
 
 - Remove the requirement that the device be positively identified as Qualcomm. **Detected MediaTek** (including MTK, Dimensity, Helio and Kompanio) remains blocked; unknown/other processors are not automatically blocked, but receive an explicit processor-uncertainty warning before manual confirmation.

@@ -19,8 +19,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.7 - Motorola & Selected Lenovo Fastboot Utility"
-VERSION = "1.2.3-dev.7"
+APP_TITLE = "MotoFlasher by Kards v1.2.3-dev.8 - Motorola & Selected Lenovo Fastboot Utility"
+VERSION = "1.2.3-dev.8"
 
 ARB_PROTECTED_PARTITIONS = {
     "partition",
@@ -608,7 +608,14 @@ def direct_patch(props):
 
 
 def fastboot_serials(output):
-    return [p[0] for line in output.splitlines() if len(p := line.split()) >= 2 and p[1] in ("fastboot", "fastbootd")]
+    """Parse Fastboot's device list, not arbitrary status/log lines."""
+    serials = []
+    for line in output.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1].casefold() in ("fastboot", "fastbootd"):
+            if parts[0] not in serials:
+                serials.append(parts[0])
+    return serials
 
 
 def avb_system_patches(path):
@@ -761,6 +768,7 @@ class MotoFlasherApp:
         self.device_sec_patch = "N/A"
         self.device_bl_state = "UNKNOWN"
         self.last_logged_device_key = None
+        self.detected_fastboot_path = None
 
         # Firmware & queue state
         self.fw_folder_var = tk.StringVar(value="")
@@ -1429,19 +1437,49 @@ class MotoFlasherApp:
         self.device_patch_source = "unknown"
         self.device_bl_state = "UNKNOWN"
         self.last_logged_device_key = None
+        self.detected_fastboot_path = None
         self.last_device_props = {}
         self._refresh_device_labels()
+
+    def _probe_fastboot_connection(self, selected, silent=False):
+        """Read-only Fastboot detection. Prefer the configured tool; try C:/adb if absent.
+
+        Never accept an ambiguous device list, and never issue any write command.
+        A fallback must be a real file and becomes the GUI's selected executable
+        only after a single device was detected with that executable.
+        """
+        candidates = [selected]
+        known = Path("C:/adb/fastboot.exe")
+        if (known.is_file() and
+                os.path.normcase(os.path.abspath(str(known))) !=
+                os.path.normcase(os.path.abspath(selected))):
+            candidates.append(str(known))
+
+        for binary in candidates:
+            rc, output = self._run_subprocess([binary, "devices"],
+                                               log_output=not silent, timeout=6)
+            serials = fastboot_serials(output) if rc == 0 else []
+            if len(serials) > 1:
+                self._log("Multiple Fastboot devices detected; refusing to select one.", "warn")
+                return binary, None, True
+            if len(serials) == 1:
+                if binary != selected:
+                    self._log("Selected Fastboot tool found no device. C:/adb/fastboot.exe detected one; "
+                              "using this verified tool for the current session.", "warn")
+                return binary, serials[0], False
+            if not silent:
+                self._log(f"Fastboot probe found no single device with: {binary} "
+                          f"(exit {rc}). Trying another known tool if installed.", "info")
+        return selected, None, False
 
     def _refresh_device_impl(self, fb, silent: bool = False) -> None:
         adb = self.adb_path
 
-        rc, out = self._run_subprocess([fb, "devices"], log_output=not silent, timeout=5)
-        serials = fastboot_serials(out) if rc == 0 else []
-        if len(serials) > 1:
-            self._log("Multiple Fastboot devices detected. Disconnect all but one.", "warn")
+        selected_fb = fb
+        fb, fb_serial, ambiguous = self._probe_fastboot_connection(selected_fb, silent)
+        if ambiguous:
             self.root.after(0, self._cancel_reconnect)
             return
-        fb_serial = serials[0] if serials else None
 
         if fb_serial:
             all_rc, all_out = self._run_subprocess([fb, "-s", fb_serial, "getvar", "all"], log_output=not silent, timeout=8)
@@ -1500,6 +1538,10 @@ class MotoFlasherApp:
 
             def _apply_fb():
                 self._device_arrived(fb_serial)
+                if fb != selected_fb:
+                    self.fastboot_bin_var.set(fb)
+                    self._update_prereq_badges()
+                self.detected_fastboot_path = fb
                 self.last_device_props = props
                 self.device_ril = ril
                 if self._manual_patch and self._manual_patch[0] == fb_serial and patch_source in ("unknown", "estimate"):
@@ -1584,6 +1626,7 @@ class MotoFlasherApp:
 
             def _apply_adb():
                 self._device_arrived(adb_serial)
+                self.detected_fastboot_path = None
                 self.last_device_props = {}
                 self.device_ril = {}
                 self.conn_mode = "ADB"
@@ -2049,10 +2092,26 @@ class MotoFlasherApp:
         if self.refresh_busy:
             messagebox.showinfo("Refreshing device", "Device detection is running. Retry this action when refresh finishes. No command was sent.", parent=self.root)
             return None
+        fb = self.fastboot_bin_var.get().strip() or self.fastboot_path
         if self.conn_mode != "FASTBOOT" or self.device_serial in ("", "N/A"):
-            messagebox.showwarning("No single Fastboot device", "Connect exactly one device in Fastboot mode and click Refresh Device. Check the console or run fastboot devices in CMD.", parent=self.root)
+            # A cached OFFLINE/ADB state is not evidence that Fastboot cannot
+            # detect the phone. Refresh only; do NOT queue the write action.
+            self._refresh_device_worker(silent=False)
+            messagebox.showinfo("Fastboot detection refresh started",
+                "MotoFlasher's cached connection was not FASTBOOT. "
+                "A read-only detection refresh has started using the selected Fastboot tool "
+                "(and C:/adb/fastboot.exe if installed). "
+                "When the device strip shows FASTBOOT, retry this action. "
+                "No lock, unlock, erase, flash, or reboot command was sent.", parent=self.root)
             return None
-        return (self.fastboot_bin_var.get().strip() or self.fastboot_path, self.device_serial)
+        detected = getattr(self, "detected_fastboot_path", None)
+        if isinstance(detected, str) and detected and os.path.normcase(os.path.abspath(detected)) != os.path.normcase(os.path.abspath(fb)):
+            self._refresh_device_worker(silent=False)
+            messagebox.showinfo("Fastboot executable changed",
+                "The selected Fastboot executable changed since the last device refresh. "
+                "Detect the device again before sending any commands. No operation was sent.", parent=self.root)
+            return None
+        return (fb, self.device_serial)
 
     def _target_present(self, fb, serial):
         rc, out = self._run_subprocess([fb, "devices"], log_output=False, timeout=5)

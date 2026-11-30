@@ -1,6 +1,6 @@
 # MotoFlasher by Kards
 
-**v1.2.3-dev.7 · Windows x64 · Development source (not released)**
+**v1.2.3-dev.8 · Windows x64 · Development source (not released)**
 
 An independent Windows firmware management utility designed for Motorola smartphones and selected Lenovo smartphones using Motorola-compatible Fastboot XML firmware packages. Built with Python and Tkinter. Developed as a community project by Kards, with AI-assisted development.
 
@@ -18,6 +18,12 @@ An independent Windows firmware management utility designed for Motorola smartph
 - Device rollback-index telemetry where `oem read_sv` is supported.
 - Official bootloader unlock workflow, masked unlock data, and carrier configuration tools.
 - Experimental legacy downgrade planning with selectable GPT/bootloader and vbmeta handling. This is not verified anti-rollback protection.
+
+## Fastboot detection and locked-state troubleshooting (dev.8)
+
+MotoFlasher now distinguishes a **stale GUI connection state** from a missing Windows Fastboot device. When Section 3 or a read command is clicked while the GUI is OFFLINE/ADB, it starts a **read-only device refresh** and asks the user to retry after the strip shows FASTBOOT; it does not queue or execute the original action. Detection probes the selected Fastboot executable and, only if it sees no device, the known `C:/adb/fastboot.exe` when installed. A successful single-device fallback becomes the selected tool for the current session. More than one detected Fastboot device always cancels selection. Changing the selected Fastboot executable also requires a fresh read-only refresh.
+
+A phone that is `flashing_locked:SDP` is **connected in Fastboot but LOCKED**. This is not a USB error and is not permission to flash. Live flashing still requires a verified unlocked state, and the application must not bypass this restriction. Use the supported device unlock process and back up data before any firmware write. The successful locked green Global boot on one XT2611-1 does not imply the phone can be flashed while locked.
 
 ## Getting started
 

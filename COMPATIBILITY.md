@@ -51,6 +51,10 @@ These links are for device identification and firmware-format research, not endo
 
 In v1.2.3-dev.5, **manual Qualcomm lock is user-directed without firmware/region/rollback/CID/session restrictions**, unlike flashing preflight. MediaTek and unidentifiable chipsets remain blocked; device targeting and typed confirmation remain. Verify Locked Boot (ADB) provides a read-only local report, not proof of future boot or universal trust.
 
+## Fastboot detection versus lock state
+
+The app recognizes single Fastboot devices even when the bootloader reports `flashing_locked:SDP`. v1.2.3-dev.8 adds a read-only refresh when the GUI has stale offline status and an optional probe of a known installed `C:/adb/fastboot.exe`; no unlock/flash/lock command is automatically retried. A device that is connected in Fastboot but **LOCKED** is **not eligible for live flashing** until unlocked by its supported device procedure. Do not conflate connection health with flashing authorization.
+
 ## What v1.2.2 checks, and what it does not
 
 Stock live mode requires an exact firmware XML phone_model / Fastboot product match, accepted patch-date sources, a non-older firmware security patch, known operation types, an MD5 for every active flash image, and compatible carrier information when available. Dry-Run is enabled by default. An unlocked bootloader does not guarantee firmware compatibility.

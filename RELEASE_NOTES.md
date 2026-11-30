@@ -1,14 +1,15 @@
-# MotoFlasher by Kards v1.2.3-dev.7 — Experimental Windows prerelease
+# MotoFlasher by Kards v1.2.3-dev.8 — Experimental Windows prerelease
 
 **Release status:** Prepared for maintainer review; **not published** until the licensing/redistribution gate in [LICENSING.md](LICENSING.md) and Windows smoke testing are cleared. This is a development prerelease, not a stable firmware utility.
 
-**Source/build commit:** Pending dev.7 build verification.  
-**GitHub Actions:** Pending dev.7 build verification.  
-**Validated automated checks:** v1.2.3-dev.5 passed 61 offline tests and built successfully; dev.7 CI pending.  
+**Source/build commit:** Pending dev.8 build verification.  
+**GitHub Actions:** Pending dev.8 build verification.  
+**Validated automated checks:** v1.2.3-dev.7 passed 61 offline tests and built successfully; dev.8 CI pending.  
 **Binary status:** Unsigned Windows EXE; GitHub Actions artifacts are temporary and are not a permanent release asset.
 
-## Fixes in v1.2.3-dev.6 and dev.7
+## Fixes in v1.2.3-dev.6–dev.8
 
+- Dev.8 fixes stale Fastboot GUI detection with a read-only refresh and optional verified C:/adb/fastboot.exe fallback. Device lock state is not confused with the connection state; locked devices remain ineligible for live flashing.
 - Flash-only Dry-Run no longer disables the manual locking workflow. The checkbox is explicitly labeled **Flash Dry-Run Only**; the separate Manual Lock action requires typing `LOCK BOOTLOADER` and warns it sends a REAL command regardless of the flash simulation setting. Already-locked devices receive a no-op status.
 - Only detected MediaTek processors are excluded from manual locking. Identified non-MediaTek processors and unrecognized processors are not excluded by the chipset filter; **unrecognized does not mean safe or non-MediaTek** and gets a separate warning.
 
@@ -35,11 +36,11 @@ On 2026-11-28, one tester reported successful full Global XML flashing using Mot
 
 ## Proposed prerelease publication
 
-Release tag: `v1.2.3-dev.7`  
-Release title: `MotoFlasher by Kards v1.2.3-dev.7 (Experimental Prerelease)`  
+Release tag: `v1.2.3-dev.8`  
+Release title: `MotoFlasher by Kards v1.2.3-dev.8 (Experimental Prerelease)`  
 Prerelease: **Yes**; Latest stable: **No**  
-Target: dev.7 commit once GitHub Actions confirms its checks.
+Target: dev.8 commit once GitHub Actions confirms its checks.
 
-After clearing the licensing/attribution requirements and locally smoke-testing the EXE, attach `MotoFlasher_by_Kards.exe`, `SHA256SUMS.txt` and the relevant third-party redistribution notices. Use the successful dev.7 Actions build after its completion and compare EXE SHA-256 to the checksum file before upload. Do not substitute the old dev.5 binary. Do not include user logs, device identifiers, proprietary firmware or unlock keys.
+After clearing the licensing/attribution requirements and locally smoke-testing the EXE, attach `MotoFlasher_by_Kards.exe`, `SHA256SUMS.txt` and the relevant third-party redistribution notices. Use the successful dev.8 Actions build after its completion and compare EXE SHA-256 to the checksum file before upload. Do not substitute the old dev.5 binary. Do not include user logs, device identifiers, proprietary firmware or unlock keys.
 
 **Maintainer release gate:** confirm rights to original source/derivatives and each distributed binary component, required notices and dependency licensing, Windows runtime smoke test, and the final release assets' checksums. See [LICENSING.md](LICENSING.md) and [PUBLISHING.md](PUBLISHING.md).

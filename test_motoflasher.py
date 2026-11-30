@@ -275,6 +275,62 @@ class DeviceRefreshTests(unittest.TestCase):
             app._run_subprocess = Mock(return_value=(0,out))
             self.assertEqual(app._target_present('fake-fastboot','SERIAL1'), expected)
 
+    def test_device_parser_accepts_windows_spacing_and_dedupes(self):
+        self.assertEqual(m.fastboot_serials("SERIAL1\tfastboot\r\nSERIAL1 fastboot\n"), ["SERIAL1"])
+        self.assertEqual(m.fastboot_serials("SERIAL1 FASTBOOT\nSERIAL2 fastbootd\n"), ["SERIAL1", "SERIAL2"])
+        self.assertEqual(m.fastboot_serials("List of devices attached\nerror: not found"), [])
+
+    def test_stale_connection_triggers_read_only_refresh_without_write(self):
+        app = self.app()
+        app.refresh_busy = False
+        app.conn_mode = "OFFLINE"
+        app.device_serial = "N/A"
+        app._refresh_device_worker = Mock()
+        app._run_subprocess = Mock()
+        with patch.object(m.messagebox, "showinfo") as info:
+            self.assertIsNone(app._quick_target())
+        app._refresh_device_worker.assert_called_once_with(silent=False)
+        app._run_subprocess.assert_not_called()
+        self.assertIn("No lock, unlock", info.call_args.args[1])
+
+    def test_changed_fastboot_path_triggers_recheck_no_write(self):
+        app = self.app()
+        app.refresh_busy = False
+        app.detected_fastboot_path = "some-other-fastboot.exe"
+        app._refresh_device_worker = Mock()
+        app._run_subprocess = Mock()
+        with patch.object(m.messagebox, "showinfo"):
+            self.assertIsNone(app._quick_target())
+        app._refresh_device_worker.assert_called_once_with(silent=False)
+        app._run_subprocess.assert_not_called()
+
+    def test_known_fastboot_fallback_is_read_only_and_unambiguous(self):
+        app = self.app()
+        app._log = Mock()
+        app._run_subprocess = Mock(side_effect=[
+            (0, ""), (0, "SERIAL1\tfastboot")])
+        with patch.object(m.Path, "is_file", return_value=True):
+            binary, serial, ambiguous = app._probe_fastboot_connection("fake-fastboot", silent=True)
+        self.assertFalse(ambiguous)
+        self.assertEqual(serial, "SERIAL1")
+        self.assertEqual(binary.replace("\\", "/").casefold(), "c:/adb/fastboot.exe")
+        self.assertEqual([c.args[0][-1] for c in app._run_subprocess.call_args_list], ["devices", "devices"])
+
+    def test_multiple_devices_prevents_fallback(self):
+        app = self.app()
+        app._log = Mock()
+        app._run_subprocess = Mock(return_value=(0, "SERIAL1 fastboot\nSERIAL2 fastboot"))
+        with patch.object(m.Path, "is_file", return_value=True):
+            _, serial, ambiguous = app._probe_fastboot_connection("fake-fastboot")
+        self.assertTrue(ambiguous)
+        self.assertIsNone(serial)
+        app._run_subprocess.assert_called_once()
+
+    def test_locked_state_parsed_separately_from_detection(self):
+        output = "(bootloader) product: avr\n(bootloader) securestate: flashing_locked:SDP"
+        self.assertEqual(m.bootloader_state(m.normalized_props(output)), "LOCKED")
+        self.assertEqual(m.fastboot_serials("SERIAL1\tfastboot"), ["SERIAL1"])
+
 
 class ClassicUpdateTests(unittest.TestCase):
     def test_carrier_hint_no_guesses(self):
