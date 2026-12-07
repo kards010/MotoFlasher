@@ -42,6 +42,48 @@ class StorageVariantTests(unittest.TestCase):
                     "example_product", "example_product", "normal", False))
 
 
+class ADBDetectionTests(unittest.TestCase):
+    def test_adb_states_preserve_authorization_and_daemon_banner(self):
+        output = "* daemon started successfully\nList of devices attached\nABC123\tdevice product:foo\n"
+        self.assertEqual(m.adb_device_states(output), [("ABC123", "device")])
+        self.assertEqual(m.adb_device_states("List of devices attached\nABC123 unauthorized\n"),
+                         [("ABC123", "unauthorized")])
+        self.assertEqual(m.adb_device_states("ABC123 offline\n"), [("ABC123", "offline")])
+
+    def test_no_ambiguous_adb_selection(self):
+        app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+        app._log = Mock()
+        app._run_subprocess = Mock(return_value=(0, "List of devices attached\nONE device\nTWO unauthorized\n"))
+        with patch.object(m.Path, "is_file", return_value=False):
+            binary, serial, ambiguous, states = app._probe_adb_connection("fake-adb")
+        self.assertEqual(binary, "fake-adb")
+        self.assertIsNone(serial)
+        self.assertTrue(ambiguous)
+        self.assertEqual(len(states), 2)
+
+    def test_known_adb_fallback(self):
+        app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+        app._log = Mock()
+        app._run_subprocess = Mock(side_effect=[
+            (0, "List of devices attached\n"),
+            (0, "List of devices attached\nONE device\n")])
+        with patch.object(m.Path, "is_file", return_value=True):
+            binary, serial, ambiguous, states = app._probe_adb_connection("fake-adb", silent=True)
+        self.assertEqual(binary.replace("\\\\", "/").casefold(), "c:/adb/adb.exe")
+        self.assertEqual(serial, "ONE")
+        self.assertFalse(ambiguous)
+
+    def test_missing_tool_and_unauthorized_report(self):
+        app = m.MotoFlasherApp.__new__(m.MotoFlasherApp)
+        app._log = Mock()
+        app._run_subprocess = Mock(return_value=(0, "List of devices attached\nPHONE unauthorized\n"))
+        with patch.object(m.Path, "is_file", return_value=False):
+            _, serial, ambiguous, states = app._probe_adb_connection("fake-adb")
+        self.assertIsNone(serial)
+        self.assertFalse(ambiguous)
+        self.assertEqual(states, [("PHONE", "unauthorized")])
+
+
 class SafetyTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

@@ -764,6 +764,18 @@ def flash_preflight(device_patch, firmware_patch, device_source, firmware_source
 
 
 
+def adb_device_states(output):
+    """Parse adb devices, preserving unauthorized/offline states and rejecting ambiguity."""
+    devices = []
+    for line in str(output or "").splitlines():
+        fields = line.strip().split()
+        if len(fields) >= 2 and fields[1] in {
+            "device", "unauthorized", "offline", "recovery", "sideload"
+        } and TOKEN.fullmatch(fields[0]):
+            devices.append((fields[0], fields[1]))
+    return list(dict.fromkeys(devices))
+
+
 class MotoFlasherApp:
     """Native Windows Tkinter GUI for Motorola & Lenovo Fastboot Flashing."""
 
@@ -1534,6 +1546,34 @@ class MotoFlasherApp:
                           f"with {binary} (exit {rc}); checking other available modes.", "warn")
         return selected, None, False
 
+    def _probe_adb_connection(self, selected, silent=False):
+        """Read-only ADB detection with a known Windows installation fallback.
+
+        Never choose one device out of multiple connected/unauthorized targets.
+        Retain unauthorized/offline status for actionable troubleshooting.
+        """
+        candidates = [selected]
+        known = Path("C:/adb/adb.exe")
+        if known.is_file() and os.path.normcase(os.path.abspath(str(known))) != os.path.normcase(os.path.abspath(selected)):
+            candidates.append(str(known))
+        problem = None
+        for binary in candidates:
+            rc, output = self._run_subprocess([binary, "devices"], log_output=not silent, timeout=10)
+            if rc != 0:
+                continue
+            states = adb_device_states(output)
+            if len(states) > 1:
+                self._log("Multiple ADB devices/states detected; disconnect extras and retry.", "warn")
+                return binary, None, True, states
+            if len(states) == 1:
+                if states[0][1] == "device":
+                    if binary != selected:
+                        self._log("Selected ADB executable found no authorized device; C:/adb/adb.exe detected one. Using that executable for this session.", "warn")
+                    return binary, states[0][0], False, states
+                problem = states
+        return selected, None, False, problem or []
+
+
     def _refresh_device_impl(self, fb, silent: bool = False) -> None:
         adb = self.adb_path
 
@@ -1633,17 +1673,18 @@ class MotoFlasherApp:
             self.root.after(0, _apply_fb)
             return
 
-        # Check ADB if no Fastboot device
-        rc_adb, out_adb = self._run_subprocess([adb, "devices"], log_output=not silent, timeout=5)
-        adb_serial = None
-        if rc_adb == 0 and out_adb:
-            for line in out_adb.splitlines()[1:]:
-                parts = line.strip().split()
-                if len(parts) >= 2 and parts[1] == "device":
-                    adb_serial = parts[0]
-                    break
-
+        # Check Android ADB independently of the Fastboot connection.
+        adb, adb_serial, adb_ambiguous, adb_states = self._probe_adb_connection(adb, silent)
+        if adb_ambiguous:
+            self.root.after(0, self._set_offline)
+            return
         if adb_serial:
+            # Keep the verified binary for all subsequent targeted ADB commands.
+            rc_adb, out_adb = self._run_subprocess([adb, "devices"], log_output=False, timeout=10)
+            if rc_adb != 0 or adb_device_states(out_adb) != [(adb_serial, "device")]:
+                self._log("ADB device changed during connection refresh; retry detection.", "warn")
+                self.root.after(0, self._set_offline)
+                return
             if not silent:
                 self._log("Android (ADB) detected. No Fastboot device is expected while "
                           "Android is running; boot into bootloader Fastboot for Fastboot actions. "
@@ -1697,6 +1738,8 @@ class MotoFlasherApp:
             self.last_logged_device_key = device_key
 
             def _apply_adb():
+                self.adb_path = adb
+                self._update_prereq_badges()
                 self._device_arrived(adb_serial)
                 self.detected_fastboot_path = None
                 self.last_device_props = {}
@@ -1719,8 +1762,15 @@ class MotoFlasherApp:
             return
 
         if not silent:
-            self._log("No single Fastboot device and no authorized Android ADB device detected. "
-                      "Check phone mode, USB authorization, selected tools and cable.", "warn")
+            if adb_states and adb_states[0][1] == "unauthorized":
+                self._log("ADB device is unauthorized: unlock the phone and accept the USB debugging authorization dialog, then Refresh Device.", "warn")
+            elif adb_states and adb_states[0][1] == "offline":
+                self._log("ADB device is offline: reconnect USB and refresh authorization, then Refresh Device.", "warn")
+            elif adb_states:
+                self._log(f"ADB device is in {adb_states[0][1]} mode, not normal authorized Android ADB.", "warn")
+            else:
+                self._log("No single Fastboot device and no authorized Android ADB device detected. "
+                          "Check phone mode, USB authorization, selected tools and cable.", "warn")
         self.root.after(0, self._set_offline)
 
     def _refresh_device_labels(self) -> None:

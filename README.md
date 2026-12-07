@@ -97,6 +97,14 @@ The batch script runs the offline tests, ensures a compatible PyInstaller is ins
 
 **Important limitations:** RIL telemetry is diagnostic, not a complete anti-rollback safety check, and patch dates are not rollback counters. Flashing requires an unlocked bootloader and exact applicable preflight; model/region exceptions are narrowly scoped to reference builds. XML MD5 checks do not authenticate firmware origin. **Automatic relocking is disabled.** The separate **manual** bootloader lock action deliberately does **not** enforce firmware region, CID, rollback or completed-flash history; detected MediaTek processors are blocked, but unknown processors receive a warning rather than a definitive exclusion. A lock option being available does **not** mean firmware is safe to lock. Incompatible or mixed images can permanently brick a phone. See [compatibility guide](COMPATIBILITY.md) and [beta release notes](RELEASE_NOTES.md).
 
+## Android ADB detection troubleshooting (development update)
+
+ADB detection now uses a separate **authorized-device probe** after Fastboot detection. It recognizes ADB `device`, `unauthorized`, and `offline` states, refuses ambiguous multiple-device selections, and can try the existing `C:/adb/adb.exe` if the initially configured ADB executable finds no authorized device. A detected fallback executable is used for subsequent targeted ADB commands. No automatic reboot, flash, unlock or lock is performed by refresh.
+
+If Android is running, enable USB debugging, unlock the screen, accept the computer's authorization prompt, and click **Refresh Device**. In Windows CMD, `adb devices` should show exactly one device with state `device`. If it shows `unauthorized`, authorize it on the phone. If it shows `offline`, reconnect USB and retry. In Fastboot mode, ADB detection is normally unavailable: use `fastboot devices` instead. For an ADB executable installed elsewhere, place Platform-Tools on Windows PATH or in one of the app's recognized paths.
+
+This is a **code change with automated regression tests**, not yet verified on the reported handset. Report a sanitized console log if detection still fails.
+
 ## Storage-variant support and limitations (development update)
 
 MotoFlasher now **recognizes and displays UFS storage capacity** (for example, 128 GB, 256 GB, 512 GB and 1 TB) when the Fastboot device reports it. The Fastboot device strip shows **UFS** separately from the **Super** partition size. **256 GB detection is not the same as 256 GB firmware conversion validation.**
