@@ -69,7 +69,7 @@ class ADBDetectionTests(unittest.TestCase):
             (0, "List of devices attached\nONE device\n")])
         with patch.object(m.Path, "is_file", return_value=True):
             binary, serial, ambiguous, states = app._probe_adb_connection("fake-adb", silent=True)
-        self.assertEqual(binary.replace("\\\\", "/").casefold(), "c:/adb/adb.exe")
+        self.assertEqual(binary.replace(chr(92), "/").casefold(), "c:/adb/adb.exe")
         self.assertEqual(serial, "ONE")
         self.assertFalse(ambiguous)
 
