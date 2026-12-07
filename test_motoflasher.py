@@ -14,6 +14,34 @@ def step(op='flash', part='boot', name='boot.img', var='', md5='', num=1):
     return dict(operation=op, partition=part, filename=name, var=var, md5=md5, num=num, enabled=True)
 
 
+class StorageVariantTests(unittest.TestCase):
+    def test_capacity_detection_various_sizes(self):
+        cases = {"128GB vendor": 128, "256GB SAMSUNG": 256, "512GB vendor": 512,
+                 "512 GB": 512, "1TB": 1024, "2 TB device": 2048}
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(m.storage_capacity_gb(value), expected)
+
+    def test_missing_or_ambiguous_storage_is_unknown(self):
+        for value in ("", "unknown", "UFS vendor", "0GB", "15GB", "256.5GB",
+                      "256GiB", "abc 256GB", "not available"):
+            with self.subTest(value=value):
+                self.assertIsNone(m.storage_capacity_gb(value))
+
+    def test_256gb_is_reported_but_not_granted_512gb_pinned_profile(self):
+        with self.assertRaisesRegex(ValueError, "detected UFS 256 GB"):
+            m.reference_storage_check({"ufs": "256GB SAMSUNG"}, "Global conversion")
+        self.assertTrue(m.reference_storage_check({"ufs": "512 GB vendor"}, "Global conversion"))
+
+    def test_normal_stock_preflight_not_capacity_gated(self):
+        # Generic same-product firmware logic checks model / patch, not UFS.
+        for size in (128, 256, 512, 1024):
+            with self.subTest(size=size):
+                self.assertIsNone(m.flash_preflight(
+                    "2026-10-01", "2026-11-01", "device", "explicit XML",
+                    "example_product", "example_product", "normal", False))
+
+
 class SafetyTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

@@ -97,6 +97,17 @@ The batch script runs the offline tests, ensures a compatible PyInstaller is ins
 
 **Important limitations:** RIL telemetry is diagnostic, not a complete anti-rollback safety check, and patch dates are not rollback counters. Flashing requires an unlocked bootloader and exact applicable preflight; model/region exceptions are narrowly scoped to reference builds. XML MD5 checks do not authenticate firmware origin. **Automatic relocking is disabled.** The separate **manual** bootloader lock action deliberately does **not** enforce firmware region, CID, rollback or completed-flash history; detected MediaTek processors are blocked, but unknown processors receive a warning rather than a definitive exclusion. A lock option being available does **not** mean firmware is safe to lock. Incompatible or mixed images can permanently brick a phone. See [compatibility guide](COMPATIBILITY.md) and [beta release notes](RELEASE_NOTES.md).
 
+## Storage-variant support and limitations (development update)
+
+MotoFlasher now **recognizes and displays UFS storage capacity** (for example, 128 GB, 256 GB, 512 GB and 1 TB) when the Fastboot device reports it. The Fastboot device strip shows **UFS** separately from the **Super** partition size. **256 GB detection is not the same as 256 GB firmware conversion validation.**
+
+- **Normal exact-model Motorola-style stock XML preflight** does not impose a universal 512 GB requirement; model, firmware patch, carrier, image integrity, bootloader state and other checks still apply. The correct manufacturer firmware and GPT/partition layout for *that storage variant* are essential.
+- The experimental **XT2611-1 China ↔ Global reference conversion, restoration, and same-Global reflash** profiles remain limited to the **one 512 GB configuration actually studied**. These pinned profiles flash GPT/partition content and assume a specific super partition layout. A 256 GB device must **not** be permitted through by changing a storage label alone.
+- On a different UFS size, the app reports the detected capacity and explains why the pinned 512 GB profile cannot be used. A separate, verified partition-layout/firmware profile is needed before enabling live conversion for 256 GB or other capacities.
+- This update does **not** establish device compatibility for every storage size or permit new cross-region flashing. Do not assume two capacity variants use the same GPT, super extent, rollback counters or recovery method.
+
+**Read-only data for validating an additional capacity:** `fastboot getvar product`, `fastboot getvar sku`, `fastboot getvar ufs`, `fastboot getvar partition-size:super`, `fastboot getvar cid`, and `fastboot getvar securestate`. Sanitize device IDs before posting logs.
+
 ## Known issues and planned fixes (beta.1 source review — 3 December 2026)
 
 **Status:** Documentation of existing code behavior and safety limitations; **not fixes implemented in this beta**. The latest checked Windows workflow passed **76 offline tests**. Passing tests does not establish device compatibility or safe downgrade/relock behavior. There are currently no open issue tickets; the findings below were identified by code inspection.

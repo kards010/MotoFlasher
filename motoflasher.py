@@ -311,6 +311,42 @@ def avr_fingerprint_matches(fingerprint, variant, build=None):
             and fingerprint.endswith(":user/release-keys"))
 
 
+def storage_capacity_gb(ufs_value):
+    """Read reported UFS capacity for diagnostics; not a firmware compatibility approval.
+
+    Accept typical bootloader forms like '256GB vendor', '512 GB', '1TB'.
+    Refuse ambiguous or nonpositive data instead of guessing a storage layout.
+    """
+    match = re.match(r"(?i)^\s*(\d+(?:\.\d+)?)\s*(GB|TB)\b", str(ufs_value or ""))
+    if not match:
+        return None
+    amount = float(match.group(1))
+    if not amount.is_integer() or amount <= 0:
+        return None
+    value = int(amount) * (1024 if match.group(2).upper() == "TB" else 1)
+    return value if 32 <= value <= 16384 else None
+
+
+def reference_storage_check(props, purpose):
+    """Pinned 512 GB reference manifests have no validated 256 GB GPT/layout.
+
+    Other storage sizes can be diagnosed and used by generic format workflows
+    that pass their normal model/firmware checks; do not silently cross-flash
+    a reference GPT made for the only hardware-tested storage configuration.
+    """
+    capacity = storage_capacity_gb(props.get("ufs"))
+    if capacity != 512:
+        detail = f"{capacity} GB" if capacity else "unknown"
+        raise ValueError(
+            f"{purpose}: detected UFS {detail}; the pinned experimental firmware "
+            "profile was validated on 512 GB only. Other storage variants are "
+            "supported for read-only diagnostics and may use separately verified "
+            "exact-model stock XML workflows. Do not force this 512 GB GPT/layout "
+            "onto unvalidated storage. Collect the actual partition layout first."
+        )
+    return True
+
+
 def avr_restore_identity(props, ril):
     """Only the studied XT2611-1 512 GB Global -> original China profile."""
     if props.get("ro.carrier", "").casefold() != "teleu":
@@ -319,8 +355,7 @@ def avr_restore_identity(props, ril):
     relock_identity(props, source, "oem lock")
     if not re.match(r"(?i)^SM8845(?:\s|$)", props.get("cpu", "").strip()):
         raise ValueError("Restoration profile requires the studied SM8845 hardware.")
-    if not re.match(r"(?i)^512GB(?:\s|$)", props.get("ufs", "").strip()):
-        raise ValueError("Storage does not match the studied 512 GB UFS configuration.")
+    reference_storage_check(props, "China restoration")
     if not avr_fingerprint_matches(props.get("ro.build.fingerprint", ""), "avr_g"):
         raise ValueError("Source Global AVR fingerprint not established.")
     if any(type(ril.get(i)) is not int or not 0 <= ril[i] <= 5 for i in (0, 2)):
@@ -353,8 +388,9 @@ def rollback_warning(output):
 
 def avr_restored_target(props):
     relock_identity(props, AVR_CN_ORIGINAL, "oem lock")
-    if not re.match(r"(?i)^SM8845(?:\s|$)", props.get("cpu", "").strip()) or not re.match(r"(?i)^512GB(?:\s|$)", props.get("ufs", "").strip()):
-        raise ValueError("Restored device hardware does not match the reference profile.")
+    if not re.match(r"(?i)^SM8845(?:\s|$)", props.get("cpu", "").strip()):
+        raise ValueError("Restored device CPU does not match the reference profile.")
+    reference_storage_check(props, "Restored China reference")
     if not avr_fingerprint_matches(props.get("ro.build.fingerprint", ""), "avr_cn", AVR_CN_BUILD):
         raise ValueError("Restored China build fingerprint not established.")
     if not any(re.fullmatch(r"enforcing(?:\s*\(0\))?", props.get(k, "").strip(), re.I)
@@ -386,8 +422,7 @@ def avr_global_identity(props, ril):
     relock_identity(props, AVR_CN_ORIGINAL, "oem lock")
     if not re.match(r"(?i)^SM8845(?:\s|$)", props.get("cpu", "").strip()):
         raise ValueError("Global conversion requires SM8845.")
-    if not re.match(r"(?i)^512GB(?:\s|$)", props.get("ufs", "").strip()):
-        raise ValueError("Global conversion requires the studied 512 GB hardware.")
+    reference_storage_check(props, "Global conversion")
     if props.get("radio", "").casefold() != "prc":
         raise ValueError("Source PRC radio hardware not established.")
     if not avr_fingerprint_matches(props.get("ro.build.fingerprint", ""), "avr_cn", AVR_CN_BUILD):
@@ -410,8 +445,7 @@ def avr_global_refresh_identity(props, ril, super_size):
     relock_identity(props, dict(AVR_CN_ORIGINAL, **{"ro.carrier": "teleu"}), "oem lock")
     if not re.match(r"(?i)^SM8845(?:\s|$)", props.get("cpu", "").strip()):
         raise ValueError("Global refresh requires reference Qualcomm SM8845 hardware.")
-    if not re.match(r"(?i)^512GB(?:\s|$)", props.get("ufs", "").strip()):
-        raise ValueError("Global refresh requires 512 GB UFS.")
+    reference_storage_check(props, "Global refresh")
     if props.get("radio", "").casefold() != "prc":
         raise ValueError("Global refresh hardware radio is not PRC.")
     if not avr_fingerprint_matches(props.get("ro.build.fingerprint", ""), "avr_g", AVR_GLOBAL_BUILD):
@@ -527,8 +561,9 @@ def avr_global_relock_target(props, ril, super_size, receipt, command):
     if not global_relock_receipt_valid(receipt) or command != "oem lock":
         raise ValueError("Global relock requires observed exact Global Android boot and oem lock.")
     relock_identity(props, dict(AVR_CN_ORIGINAL, **{"ro.carrier": "teleu"}), command)
-    if not re.match(r"(?i)^SM8845(?:\s|$)", props.get("cpu", "").strip()) or not re.match(r"(?i)^512GB(?:\s|$)", props.get("ufs", "").strip()):
-        raise ValueError("Global relock hardware differs from reference.")
+    if not re.match(r"(?i)^SM8845(?:\s|$)", props.get("cpu", "").strip()):
+        raise ValueError("Global relock CPU differs from reference.")
+    reference_storage_check(props, "Global relock")
     if props.get("radio", "").casefold() != "prc":
         raise ValueError("PRC radio identity not established.")
     if not avr_fingerprint_matches(props.get("ro.build.fingerprint", ""), "avr_g", AVR_GLOBAL_BUILD):
@@ -997,6 +1032,7 @@ class MotoFlasherApp:
         self.lbl_variant = self._make_telemetry_pair(detail_strip, "Variant:", "N/A", "#111111")
         self.lbl_android = self._make_telemetry_pair(detail_strip, "Android:", "N/A", "#111111")
         self.lbl_ril = self._make_telemetry_pair(detail_strip, "RIL 0 / 2:", "Unknown", "#111111")
+        self.lbl_storage = self._make_telemetry_pair(detail_strip, "UFS:", "Unknown", "#111111")
         self.lbl_super = self._make_telemetry_pair(detail_strip, "Super:", "Unknown", "#111111")
         self.lbl_battery = self._make_telemetry_pair(detail_strip, "Battery:", "Unknown", "#111111")
         # First-Time Setup & Environment Prerequisites Banner
@@ -1586,6 +1622,12 @@ class MotoFlasherApp:
                 self._refresh_device_labels()
                 if changed:
                     self._log(f"Detected Fastboot device: {fb_serial} ({codename})", "success")
+                    cap = storage_capacity_gb(props.get("ufs"))
+                    self._log(
+                        f"UFS reported: {cap} GB" if cap else
+                        "UFS capacity not reported; no storage-layout compatibility claim.",
+                        "info" if cap else "warn",
+                    )
                 self._evaluate_auto_arb()
 
             self.root.after(0, _apply_fb)
@@ -1694,6 +1736,8 @@ class MotoFlasherApp:
         self.lbl_cid.config(text=self.device_cid)
         self.lbl_sec_patch.config(text=self.device_sec_patch)
         props = self.last_device_props
+        capacity = storage_capacity_gb(props.get("ufs"))
+        self.lbl_storage.config(text=f"{capacity} GB" if capacity else "Unknown")
         fp = props.get("ro.build.fingerprint", "").split("/")
         self.lbl_model.config(text=props.get("sku", "N/A"))
         self.lbl_variant.config(text=fp[1] if len(fp)>1 else "N/A")
